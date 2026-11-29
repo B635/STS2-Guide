@@ -215,6 +215,7 @@ def generate_and_open_latest_review(
     *,
     exchange_dir: Optional[Path] = None,
     history_root: Optional[Path] = None,
+    database_path: Optional[Path] = None,
     engine: Any = None,
     opener: Optional[Callable[[Path], None]] = None,
     notify: Optional[Callable[[str], None]] = None,
@@ -237,9 +238,11 @@ def generate_and_open_latest_review(
             )
 
         # Import review renderer lazily so realtime tray startup stays lean.
+        from review.engine import Engine
         from review.html_report import render_run_review_html
         from review.run_review import ReviewError
 
+        active_engine = engine
         selected_path: Optional[Path] = None
         html_doc: Optional[str] = None
         last_reason: Optional[str] = None
@@ -252,8 +255,10 @@ def generate_and_open_latest_review(
                     last_reason = quick_reason
                 continue
             replay_attempts += 1
+            if active_engine is None and database_path is not None:
+                active_engine = Engine(database=Path(database_path))
             try:
-                html_doc = render_run_review_html(candidate, engine=engine)
+                html_doc = render_run_review_html(candidate, engine=active_engine)
                 selected_path = candidate
                 break
             except ReviewError as exc:
@@ -327,6 +332,7 @@ class PostRunReviewAction:
         *,
         exchange_dir: Optional[Path] = None,
         history_root: Optional[Path] = None,
+        database_path: Optional[Path] = None,
         engine: Any = None,
         opener: Optional[Callable[[Path], None]] = None,
         notify: Optional[Callable[[str], None]] = None,
@@ -335,6 +341,7 @@ class PostRunReviewAction:
     ) -> None:
         self.exchange_dir = exchange_dir
         self.history_root = history_root
+        self.database_path = database_path
         self.engine = engine
         self.opener = opener
         self.notify = notify
@@ -352,6 +359,7 @@ class PostRunReviewAction:
             result = generate_and_open_latest_review(
                 exchange_dir=self.exchange_dir,
                 history_root=self.history_root,
+                database_path=self.database_path,
                 engine=self.engine,
                 opener=self.opener,
                 notify=self.notify,
@@ -375,6 +383,7 @@ class PostRunReviewAction:
                 result = generate_and_open_latest_review(
                     exchange_dir=self.exchange_dir,
                     history_root=self.history_root,
+                    database_path=self.database_path,
                     engine=self.engine,
                     opener=self.opener,
                     notify=self.notify,

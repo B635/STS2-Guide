@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from advisor.deck_fitness import DIMENSION_LABELS, DIMENSIONS
+from review import engine as review_engine
 from review import tools
-from review.engine import KNOWLEDGE_PATH, ROOT_DIR, Engine
+from review.engine import ROOT_DIR, Engine
 from review.run_review import ReviewError, RunReview, review_file
 
 _DEFAULT_ENGINE_LOCK = threading.Lock()
@@ -137,7 +138,8 @@ def _get_default_engine() -> Engine:
 
 
 def _read_current_game_version() -> Optional[str]:
-    compat_path = ROOT_DIR / "packaging" / "compatibility.json"
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    compat_path = (Path(bundle_root) if bundle_root else ROOT_DIR) / "packaging" / "compatibility.json"
     try:
         raw = json.loads(compat_path.read_text(encoding="utf-8"))
         version = str((raw.get("game") or {}).get("version") or "").strip()
@@ -148,15 +150,21 @@ def _read_current_game_version() -> Optional[str]:
         return None
 
 
-def _character_display_name(character_id: str) -> str:
+def _character_display_name(character_id: str, catalog: Optional[Any] = None) -> str:
     key = str(character_id or "").upper()
-    try:
-        data = json.loads(KNOWLEDGE_PATH.read_text(encoding="utf-8"))
-        for row in data.get("characters") or ():
-            if str(row.get("id") or "").upper() == key and row.get("name"):
-                return str(row["name"])
-    except (OSError, ValueError, TypeError):
-        pass
+    if catalog is not None:
+        resolved = catalog.name("character", key)
+        if resolved and resolved != key:
+            return str(resolved)
+    knowledge_path = review_engine.KNOWLEDGE_PATH
+    if knowledge_path.is_file():
+        try:
+            data = json.loads(knowledge_path.read_text(encoding="utf-8"))
+            for row in data.get("characters") or ():
+                if str(row.get("id") or "").upper() == key and row.get("name"):
+                    return str(row["name"])
+        except (OSError, ValueError, TypeError):
+            pass
     return CHARACTER_NAMES_FALLBACK.get(key, key or "未知角色")
 
 
@@ -1397,7 +1405,7 @@ def render_review_html(
     summary = review.summary()
     trend = tools.deck_trend(review)
     breakdown = _agreement_breakdown(review)
-    char_cn = _character_display_name(summary["character"])
+    char_cn = _character_display_name(summary["character"], catalog=review.engine.catalog)
     ascension = summary.get("ascension")
     asc_text = f"进阶 {ascension}" if ascension is not None else "普通模式"
     build_id = summary.get("build_id") or "未知版本"

@@ -45,6 +45,7 @@ class PublicBetaPackagingTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("sts2-guide-template.db", spec)
+        self.assertIn("combat_calibration.json", spec)
         self.assertIn("sts2-guide.png", spec)
         self.assertIn("sts2-guide.ico", spec)
         self.assertNotIn('root / "data" / "knowledge.json"', spec)
@@ -52,6 +53,12 @@ class PublicBetaPackagingTests(unittest.TestCase):
         self.assertIn("upx=False", spec)
         self.assertIn("version_info.txt", spec)
         self.assertIn('"pystray._win32"', spec)
+        self.assertIn('"review.html_report"', spec)
+        self.assertIn('"review.run_review"', spec)
+        audit_src = (ROOT / "scripts" / "audit_public_beta.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"review"', audit_src)
 
     def test_release_requirements_are_exactly_pinned(self):
         lines = [

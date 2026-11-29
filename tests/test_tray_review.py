@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from advisor.combat_calibration import default_calibration_path, load_calibration_model
 from realtime.controller import PystrayTrayBackend
 from realtime.installation import DiscoveryResult
 from realtime.post_run_review import (
@@ -30,6 +31,7 @@ from realtime.post_run_review import (
 from realtime.public_beta import build_public_beta_controller
 from review import html_report
 from review.engine import Engine
+from storage.release_database import build_release_database
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV_RUN_SHOP = ROOT / "coach" / "eval" / "runs" / "dev" / "1773034032.run"
@@ -469,6 +471,129 @@ class PostRunReviewServiceTests(unittest.TestCase):
             self.assertFalse(err_res.ok)
             self.assertEqual(err_res.status, "error")
             self.assertEqual(err_notices, [ERROR_MESSAGE])
+
+    def test_frozen_sqlite_only_review_without_knowledge_json_renders_chinese_names(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            release_db = root / "sts2-guide-template.db"
+            build_release_database(
+                release_db,
+                ROOT / "data" / "knowledge.json",
+                ROOT / "data" / "community_scores.json",
+            )
+            folder = self._history_dir(root)
+            shutil.copy2(DEV_RUN_SHOP, folder / DEV_RUN_SHOP.name)
+            exchange = root / "exchange"
+            opened = []
+            notices = []
+
+            with (
+                patch("review.engine.KNOWLEDGE_PATH", root / "missing-knowledge.json"),
+                patch("realtime.post_run_review.subprocess.Popen") as popen_mock,
+            ):
+                result = generate_and_open_latest_review(
+                    exchange_dir=exchange,
+                    history_root=root / "steam",
+                    database_path=release_db,
+                    opener=opened.append,
+                    notify=notices.append,
+                )
+
+            self.assertTrue(result.ok, result.message)
+            self.assertEqual(result.status, "opened")
+            self.assertEqual(len(opened), 1)
+            self.assertIsNotNone(result.report_path)
+            self.assertTrue(result.report_path.is_file())
+            popen_mock.assert_not_called()
+
+            html_text = result.report_path.read_text(encoding="utf-8")
+            self.assertEqual(html_text.count('<svg class="dim-svg"'), 6)
+            self.assertIn("铁甲战士", html_text)
+            self.assertIn("知识恶魔", html_text)
+            self.assertIn("祭品", html_text)
+            self.assertIn("耸肩无视", html_text)
+            self.assertIn("燃烧之血", html_text)
+            for fid in ("F14-card", "F08-card", "F06-card", "F02-card", "F12-card", "F16-rest"):
+                self.assertIn(f'id="decision-{fid}"', html_text)
+
+    def test_frozen_meipass_fallback_resolves_template_db_and_combat_calibration(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            meipass = root / "meipass"
+            (meipass / "data").mkdir(parents=True)
+            (meipass / "packaging").mkdir(parents=True)
+            bundled_db = meipass / "data" / "sts2-guide-template.db"
+            build_release_database(
+                bundled_db,
+                ROOT / "data" / "knowledge.json",
+                ROOT / "data" / "community_scores.json",
+            )
+            shutil.copy2(
+                ROOT / "data" / "combat_calibration.json",
+                meipass / "data" / "combat_calibration.json",
+            )
+            shutil.copy2(
+                ROOT / "packaging" / "compatibility.json",
+                meipass / "packaging" / "compatibility.json",
+            )
+            folder = self._history_dir(root)
+            shutil.copy2(DEV_RUN_SHOP, folder / DEV_RUN_SHOP.name)
+            opened = []
+
+            args = SimpleNamespace(
+                compatibility_manifest=meipass / "packaging" / "compatibility.json",
+                install_receipt=root / "missing-install.json",
+                game_dir=None,
+                database=root / "not-yet-created-runtime.db",
+                output=root / "advice-event.json",
+                log_file=root / "controller.log",
+                worker_log_file=root / "worker.log",
+                runtime_status=root / "runtime-status.json",
+                checkpoint=root / "exchange" / "active-run.json",
+                poll_interval=0.1,
+                drain_seconds=2.0,
+                worker_stop_timeout=1.0,
+            )
+
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(meipass), create=True),
+                patch("review.engine.KNOWLEDGE_PATH", root / "missing-knowledge.json"),
+                patch(
+                    "realtime.public_beta.discover_game_directory",
+                    return_value=DiscoveryResult(None, None, ("game_directory_not_found",)),
+                ),
+                patch("realtime.public_beta.CtypesKernelApi", return_value=object()),
+            ):
+                self.assertEqual(
+                    default_calibration_path(),
+                    meipass / "data" / "combat_calibration.json",
+                )
+                self.assertIsNotNone(load_calibration_model())
+
+                frozen_engine = Engine()
+                self.assertEqual(frozen_engine.database, bundled_db)
+                self.assertEqual(frozen_engine.catalog.name("card", "OFFERING"), "祭品")
+                self.assertEqual(frozen_engine.catalog.name("relic", "BURNING_BLOOD"), "燃烧之血")
+                self.assertEqual(frozen_engine.catalog.name("potion", "STRENGTH_POTION"), "力量药水")
+                self.assertEqual(frozen_engine.catalog.name("encounter", "KNOWLEDGE_DEMON_BOSS"), "知识恶魔")
+                self.assertEqual(frozen_engine.catalog.name("potion", "UNKNOWN_POTION"), "UNKNOWN_POTION")
+
+                controller = build_public_beta_controller(args)
+                action = controller.tray.backend._open_latest_review
+                self.assertEqual(action.database_path, bundled_db)
+                action.history_root = root / "steam"
+                action.opener = opened.append
+                action.background = False
+                res = action.run_sync()
+
+            self.assertTrue(res.ok, res.message)
+            self.assertEqual(len(opened), 1)
+            html_text = opened[0].read_text(encoding="utf-8")
+            self.assertIn("铁甲战士", html_text)
+            self.assertIn("知识恶魔", html_text)
+            self.assertIn("祭品", html_text)
+            self.assertIn("燃烧之血", html_text)
 
 
 class TrayMenuIntegrationTests(unittest.TestCase):

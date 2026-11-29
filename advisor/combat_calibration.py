@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -32,9 +33,14 @@ CAPABILITY_TO_CALIBRATION_KEY: Dict[str, str] = {
     "consistency": "cycle",
     "energy": "energy",
 }
-DEFAULT_CALIBRATION_PATH = (
-    Path(__file__).resolve().parents[1] / "data" / "combat_calibration.json"
-)
+def default_calibration_path() -> Path:
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        return Path(bundle_root) / "data" / "combat_calibration.json"
+    return Path(__file__).resolve().parents[1] / "data" / "combat_calibration.json"
+
+
+DEFAULT_CALIBRATION_PATH = default_calibration_path()
 
 
 def satisfaction_gain(
@@ -413,7 +419,12 @@ def load_calibration_model(
 ) -> Optional[CombatCalibrationModel]:
     """Load and cache the calibrated HP-loss model, or return ``None`` if absent."""
 
-    resolved = Path(path or DEFAULT_CALIBRATION_PATH).resolve()
+    if path is not None:
+        resolved = Path(path).resolve()
+    elif getattr(sys, "_MEIPASS", None):
+        resolved = default_calibration_path().resolve()
+    else:
+        resolved = Path(DEFAULT_CALIBRATION_PATH).resolve()
     if resolved in _MODEL_CACHE:
         return _MODEL_CACHE[resolved]
     if not resolved.exists():

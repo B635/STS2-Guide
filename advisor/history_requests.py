@@ -37,12 +37,17 @@ def _snake(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper()
 
 
-def starting_decks(knowledge_path: Path) -> dict:
-    knowledge = json.loads(Path(knowledge_path).read_text(encoding="utf-8"))
+def starting_decks_from_characters(characters: Iterable[Mapping]) -> dict:
     return {
         str(character["id"]).upper(): [_snake(card) for card in character.get("starting_deck") or ()]
-        for character in knowledge["characters"]
+        for character in characters
+        if character.get("id")
     }
+
+
+def starting_decks(knowledge_path: Path) -> dict:
+    knowledge = json.loads(Path(knowledge_path).read_text(encoding="utf-8"))
+    return starting_decks_from_characters(knowledge["characters"])
 
 
 def unscorable_reason(view: Mapping, known_cards: set, known_encounters: set) -> Optional[str]:

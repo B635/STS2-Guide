@@ -55,7 +55,7 @@ PUBLIC_CATALOG_TYPES = frozenset(
     }
 )
 _PUBLIC_PAYLOAD_FIELDS = {
-    "characters": ("id", "name"),
+    "characters": ("id", "name", "starting_deck"),
     "cards": (
         "id",
         "name",

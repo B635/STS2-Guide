@@ -91,7 +91,7 @@ def main() -> int:
 
     python_sources = [
         path
-        for directory in ("advisor", "realtime", "storage", "tests")
+        for directory in ("advisor", "realtime", "review", "storage", "tests")
         for path in (ROOT / directory).rglob("*.py")
     ]
     package_sources = [

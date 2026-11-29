@@ -26,9 +26,9 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from advisor.deck_fitness import _pick_margin
 from advisor.golden_set import card_reward_request
-from advisor.history_requests import deck_counts, rest_request, shop_request, starting_decks, unscorable_reason
+from advisor.history_requests import deck_counts, rest_request, shop_request, unscorable_reason
 from advisor.run_history import RunHistoryError, bare_id, load_run, replay_run
-from review.engine import KNOWLEDGE_PATH, Engine
+from review.engine import Engine
 
 STRICT_GAP = 2.0
 POLICY_LEANINGS = frozenset({"deck_fitness:pick_margin", "campfire_rest_rule"})
@@ -142,8 +142,8 @@ class RunReview:
         if self.run.get("was_abandoned"):
             raise ReviewError("abandoned runs are not reviewed")
         character = bare_id(players[0]["character"])
-        decks = starting_decks(KNOWLEDGE_PATH)
-        if character not in decks:
+        decks = self.engine.starting_decks
+        if not decks.get(character):
             raise ReviewError(f"unknown character {character}")
         try:
             replay = replay_run(self.run, decks[character], self.run_key)

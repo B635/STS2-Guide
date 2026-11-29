@@ -171,6 +171,39 @@ class StatusTrayBackend:
             self.publisher.close()
 
 
+def _resolve_review_database_path(args) -> Path | None:
+    release_db = getattr(args, "release_database", None)
+    if release_db is not None and Path(release_db).is_file():
+        return Path(release_db)
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    bundled_template = (
+        Path(bundle_root) / "data" / "sts2-guide-template.db"
+        if bundle_root
+        else None
+    )
+    if (
+        getattr(sys, "frozen", False)
+        and bundled_template is not None
+        and bundled_template.is_file()
+    ):
+        return bundled_template
+    runtime_db = getattr(args, "database", None)
+    if runtime_db is not None and Path(runtime_db).is_file():
+        return Path(runtime_db)
+    if bundled_template is not None and bundled_template.is_file():
+        return bundled_template
+    if getattr(sys, "frozen", False):
+        fallback_template = (
+            Path(__file__).resolve().parents[1]
+            / "build"
+            / "release"
+            / "sts2-guide-template.db"
+        )
+        if fallback_template.is_file():
+            return fallback_template
+    return None
+
+
 def _open_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
@@ -299,6 +332,7 @@ def build_public_beta_controller(args) -> WindowsGuideController:
     )
     open_latest_review = PostRunReviewAction(
         exchange_dir=review_exchange_dir,
+        database_path=_resolve_review_database_path(args),
         notify=notify_tray,
     )
 
