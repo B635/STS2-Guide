@@ -9,10 +9,13 @@ import re
 
 from advisor.choice_effects import (
     AssessmentDraft,
+    EffectBundle,
     bundle_with_costs,
     finalize_recommendation,
 )
+from advisor.deck_fitness import DeckFitnessPolicy
 from advisor.decision_core import DecisionRequest, Recommendation
+from advisor.relic_choice import RelicChoiceValuer
 from advisor.resource_budget import (
     build_resource_budget,
     score_effect_bundle,
@@ -29,9 +32,53 @@ class EventPolicy:
     decision_type = EVENT_OPTION
 
     def __init__(self, repository: RelationalRepository,
-                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES):
+                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES,
+                 fitness_policy: DeckFitnessPolicy | None = None):
         self.repository = repository
         self.preferences = preferences
+        self._fitness_policy = fitness_policy
+        self._relic_valuer: RelicChoiceValuer | None = (
+            RelicChoiceValuer(fitness_policy) if fitness_policy is not None else None
+        )
+
+    def _get_relic_valuer(self) -> RelicChoiceValuer:
+        if self._relic_valuer is None:
+            if self._fitness_policy is None:
+                self._fitness_policy = DeckFitnessPolicy(
+                    self.repository,
+                    self.preferences,
+                )
+            self._relic_valuer = RelicChoiceValuer(self._fitness_policy)
+        return self._relic_valuer
+
+    def _evaluate_event_relics(
+        self,
+        request: DecisionRequest,
+        bundles: dict[str, EffectBundle],
+    ):
+        relic_ids: list[str] = []
+        seen: set[str] = set()
+        for bundle in bundles.values():
+            for effect in bundle.effects:
+                if (
+                    effect.certainty != "exact"
+                    or effect.kind != "add_relic"
+                    or not effect.entity_id
+                ):
+                    continue
+                relic_id = str(effect.entity_id).strip().upper()
+                if not relic_id or relic_id in seen:
+                    continue
+                if self.repository.find_assembly_fact("relics", relic_id) is None:
+                    continue
+                seen.add(relic_id)
+                relic_ids.append(relic_id)
+        if not relic_ids:
+            return None
+        return self._get_relic_valuer().evaluate(
+            request,
+            [(relic_id, {}) for relic_id in relic_ids],
+        )
 
     def recommend(self, request: DecisionRequest) -> Recommendation:
         if request.decision_type != self.decision_type:
@@ -50,6 +97,7 @@ class EventPolicy:
         }
         scope_mismatch = len(scopes) > 1
         drafts = []
+        valid_bundles: dict[str, tuple[AssessmentDraft, EffectBundle, bool]] = {}
         for candidate in request.candidates:
             draft = AssessmentDraft(candidate, preferences=self.preferences)
             drafts.append(draft)
@@ -97,15 +145,25 @@ class EventPolicy:
             except ValueError as exc:
                 draft.gap(f"event:effects_invalid:{_gap_token(exc)}")
                 continue
+            valid_bundles[candidate.candidate_id] = (
+                draft,
+                bundle,
+                candidate.payload.get("replacement_supported") is True,
+            )
+
+        relic_valuation = self._evaluate_event_relics(
+            request,
+            {cid: entry[1] for cid, entry in valid_bundles.items()},
+        )
+        for draft, bundle, replacement_supported in valid_bundles.values():
             score_effect_bundle(
                 draft,
                 budget,
                 bundle,
                 request.world,
                 self.repository,
-                replacement_supported=(
-                    candidate.payload.get("replacement_supported") is True
-                ),
+                replacement_supported=replacement_supported,
+                relic_valuation=relic_valuation,
             )
         return finalize_recommendation(
             request,
@@ -123,6 +181,7 @@ class EventPolicy:
         if event is None:
             return False
         pages = event.get("_pages") or ()
+        known_page_ids = {str(row.get("id") or "") for row in pages}
         fingerprint = re.fullmatch(r"PAGE_[0-9A-F]{16}", page_id) is not None
         # The runtime key is an API identity, not prose: preserve it in the
         # candidate and resolve only this event's exact author page/option.
@@ -136,7 +195,10 @@ class EventPolicy:
                 return False
             catalog_page, catalog_option = match.groups()
             if not fingerprint and page_id != catalog_page:
-                return False
+                # Shared "ALL" options (e.g. ABYSSAL_BATHS EXIT_BATHS/LINGER,
+                # ENDLESS_CONVEYOR dishes) appear on other real pages of the event.
+                if not (catalog_page == "ALL" and page_id in known_page_ids):
+                    return False
             matching_pages = [row for row in pages if str(row.get("id") or "") == catalog_page]
             return len(matching_pages) == 1 and sum(
                 str(option.get("id") or "") == catalog_option
@@ -151,9 +213,18 @@ class EventPolicy:
             None,
         )
         if page is not None:
-            return any(
+            if any(
                 str(option.get("id") or "") == option_id
                 for option in page.get("options") or ()
+            ):
+                return True
+            all_page = next(
+                (row for row in pages if str(row.get("id") or "") == "ALL"),
+                None,
+            )
+            return all_page is not None and any(
+                str(option.get("id") or "") == option_id
+                for option in all_page.get("options") or ()
             )
         # Older replay fixtures can have a short option ID and an opaque
         # runtime page fingerprint. Require a unique catalog occurrence;

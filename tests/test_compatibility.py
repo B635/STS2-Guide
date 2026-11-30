@@ -46,16 +46,16 @@ class CompatibilityManifestTests(unittest.TestCase):
     def setUp(self):
         self.manifest = load_compatibility_manifest(MANIFEST_PATH)
 
-    def test_checked_in_manifest_identifies_01131_test_candidate(self):
+    def test_checked_in_manifest_identifies_01140_test_candidate(self):
         # Build identity permits local acceptance testing; it is not live evidence.
-        self.assertEqual(self.manifest.game.version, "0.113.1")
+        self.assertEqual(self.manifest.game.version, "0.114.0")
         self.assertEqual(
             self.manifest.release_fingerprint,
             compute_release_fingerprint(self.manifest),
         )
         self.assertEqual(
             self.manifest.game.sts2_dll_sha256,
-            "62ecbe91093e1fa862de4329aac865209dcb297804caf0f0520d92d8c0b4a9c3",
+            "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
         )
         self.assertEqual(self.manifest.status, "enabled")
         self.assertTrue(self.manifest.is_enabled)
@@ -171,15 +171,17 @@ class CompatibilityManifestTests(unittest.TestCase):
                 "deck_edit",
             },
         )
-        self.assertEqual(self.manifest.capabilities["card_reward"], "enabled")
-        self.assertEqual(self.manifest.capabilities["route_choice"], "enabled")
         self.assertEqual(
+            self.manifest.capabilities,
             {
-                value
-                for name, value in self.manifest.capabilities.items()
-                if name not in {"card_reward", "route_choice"}
+                "card_reward": "enabled",
+                "route_choice": "enabled",
+                "merchant": "enabled",
+                "rest_site": "enabled",
+                "neow_choice": "enabled",
+                "event_choice": "enabled",
+                "deck_edit": "enabled",
             },
-            {"pending_validation"},
         )
         for name, expected in (
             ("knowledge.json", self.manifest.sqlite.knowledge_sha256),
@@ -575,7 +577,7 @@ class LiveCompatibilityGateTests(unittest.TestCase):
     def tearDown(self):
         self.tempdir.cleanup()
 
-    def _event(self, *, game_version: str | None = "0.113.1") -> dict:
+    def _event(self, *, game_version: str | None = "0.114.0") -> dict:
         event = json.loads(
             (ROOT / "protocol" / "state-event.example.json").read_text(
                 encoding="utf-8"

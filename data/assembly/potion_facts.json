@@ -1,0 +1,2046 @@
+{
+  "schema_version": 1,
+  "game_version": "0.114.0",
+  "assembly_sha256": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
+  "potion_count": 67,
+  "potions": {
+    "AMBERGRIS": {
+      "class_name": "Ambergris",
+      "fingerprint": "a8c5ff96796d6a0130cab336289698b02da5d66e18546fd9ab5c2142d86deacb",
+      "raw_il_sha256": "d7d0910b821a6dd9a205abaf0d4e84b438f0b0109fdb8284f40b4260e728f0aa",
+      "status": "converted",
+      "usage": "anytime",
+      "target": "any_player",
+      "rarity": "event",
+      "pool": "event",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DynamicVar",
+          "name": "HealPercent",
+          "value": 50
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal_percent_max_hp",
+          "percent": 50
+        },
+        {
+          "kind": "combat_extra_turn",
+          "amount": 1
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DynamicVar(HealPercent=50); Usage=AnyTime(2), TargetType=AnyPlayer(5), Rarity=Event(4)",
+        "<OnUse>d__9: CreatureCmd.Heal(target, target.MaxHp * 50 / 100); if CombatManager.IsInProgress: PowerCmd.Apply<ExtraTurnPower>(target, 1)"
+      ]
+    },
+    "ASHWATER": {
+      "class_name": "Ashwater",
+      "fingerprint": "3baad7c9c296f2c888f5346add446c8eed11af542913fa89e265d0963d67210a",
+      "raw_il_sha256": "3d6152c90a4e7279c0bf7aa075c19684f47a6489402483885d1bde7468ed8db5",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "ironclad",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "exhaust_from_hand",
+          "min_count": 0,
+          "max_count": null
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__9: CardSelectCmd.FromHand(0..999999999) then CardCmd.Exhaust on each chosen card"
+      ]
+    },
+    "ATTACK_POTION": {
+      "class_name": "AttackPotion",
+      "fingerprint": "02f7f6dd3dc7716672d43cf792e55c319a0948779e7751ef2bb16e5025798d48",
+      "raw_il_sha256": "ce945ce5c345d13fde178e09aaf3326c8e2376bc7d659559bf3a3bcd207534d9",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "discover_card",
+          "pool": "character_attack",
+          "choices": 3,
+          "free_this_turn": true
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__6: GetDistinctForCombat(CardType==Attack(1), 3), FromChooseACardScreen, SetToFreeThisTurn, AddGeneratedCardToCombat(Hand)"
+      ]
+    },
+    "BEETLE_JUICE": {
+      "class_name": "BeetleJuice",
+      "fingerprint": "07368dd923825a2173052cb0e1ed7403198be11aa52e866313ea4c5f370c80f8",
+      "raw_il_sha256": "e419bc8deafdfd30d1e474600de10b948bc2df93adfd5862079d7a1a1009759b",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DynamicVar",
+          "name": "DamageDecrease",
+          "value": 30
+        },
+        {
+          "type": "RepeatVar",
+          "name": null,
+          "value": 4
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Shrink",
+          "amount": 4,
+          "damage_decrease_percent": 30,
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DynamicVar(DamageDecrease=30), RepeatVar(4); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Rare(3)",
+        "<OnUse>d__9: PowerCmd.Apply<ShrinkPower>(target, 4); ShrinkPower.ModifyDamageMultiplicative multiplies powered attacks by (100-30)/100=0.7, decrements 1/turn"
+      ]
+    },
+    "BLESSING_OF_THE_FORGE": {
+      "class_name": "BlessingOfTheForge",
+      "fingerprint": "e03b735a6ab030ce05a6a0541277b62398afa4cfc653f231999082538ce316fc",
+      "raw_il_sha256": "e5c2764d1fae72e3ce8a8d6dee653643ea19e4d3fd317c176fd8e9971229cc3d",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "upgrade_hand",
+          "scope": "combat"
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "OnUse: iterates Hand(2) pile; for each card where IsUpgradable -> CardCmd.Upgrade"
+      ]
+    },
+    "BLOCK_POTION": {
+      "class_name": "BlockPotion",
+      "fingerprint": "f0b2306b08acb367e6b49efa7ddb6ba9efb38f1da3d888ef3224a90cc2b34f33",
+      "raw_il_sha256": "1b85af6a013c24ebe4f4c49f42ad82e2da31fe0d417369df1029a8a0f1593a25",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "BlockVar",
+          "name": null,
+          "value": 12
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_block",
+          "amount": 12,
+          "unpowered": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: BlockVar(12, ValueProp.Unpowered=4); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: CreatureCmd.GainBlock(target, BlockVar(12))"
+      ]
+    },
+    "BLOOD_POTION": {
+      "class_name": "BloodPotion",
+      "fingerprint": "37a8426d931e578433f6324583a8ac9d06e4180eeec452422521bfdc5440106c",
+      "raw_il_sha256": "b5237cae71ea21fa2d507f0c4fe2529dc127cf47df1902085918490e4b56edfa",
+      "status": "converted",
+      "usage": "anytime",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "ironclad",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DynamicVar",
+          "name": "HealPercent",
+          "value": 20
+        }
+      ],
+      "effects": [
+        {
+          "kind": "heal_percent_max_hp",
+          "percent": 20
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DynamicVar(HealPercent=20); Usage=AnyTime(2), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__9: CreatureCmd.Heal(target, target.MaxHp * 20 / 100)"
+      ]
+    },
+    "BONE_BREW": {
+      "class_name": "BoneBrew",
+      "fingerprint": "efff5f6be180da4b8eebbcad8b8e0deb4fa6ae0ec2f941b91163fc6bdb7f3e24",
+      "raw_il_sha256": "4929a3c05329ab4174ddf66a864553cdda6a04b824a31ab923f5e45be3c8cc5b",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "necrobinder",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "SummonVar",
+          "name": null,
+          "value": 15
+        }
+      ],
+      "effects": [
+        {
+          "kind": "summon_osty",
+          "amount": 15
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: SummonVar(15); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: OstyCmd.Summon(choiceContext, target.Player, 15)"
+      ]
+    },
+    "BOTTLED_POTENTIAL": {
+      "class_name": "BottledPotential",
+      "fingerprint": "e7718da9090953bca615c76ad66c4ec5069348522972868c9800c8ed8f00c767",
+      "raw_il_sha256": "7c911ec121fa9f6b92510b631dd53d3369ce2950a2932279fd13addca43685d7",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 5
+        }
+      ],
+      "effects": [
+        {
+          "kind": "shuffle_hand_into_draw_and_draw",
+          "draw_count": 5
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(5); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__8: moves Hand(2) to Draw(1), CardPileCmd.Shuffle, CardPileCmd.Draw(5)"
+      ]
+    },
+    "BOTTLED_SONG": {
+      "class_name": "BottledSong",
+      "fingerprint": "efb04806ac47b8a5cf9d57c0fa0fc0123b72906b2dcadc66f8d30e368fa720da",
+      "raw_il_sha256": "3dc73b69a24679be0f2e755bc66df65c35a5076820d9e6ddcc4697231f522dd4",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "fool",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "generate_cards",
+          "pool": "melody_tags",
+          "tags": [
+            "Wah",
+            "Cho",
+            "Ki"
+          ],
+          "count": 3,
+          "free_this_turn": true,
+          "upgraded": false
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__6: loops 3 melody CardTags (Wah/Cho/Ki), picks 1 distinct unlocked card per tag, SetToFreeThisTurn, AddGeneratedCardsToCombat(Hand)"
+      ]
+    },
+    "CLARITY": {
+      "class_name": "Clarity",
+      "fingerprint": "c778d2f373a6849d6b063fb4440fd3b8ac6af07d94a76552502e378780d58c49",
+      "raw_il_sha256": "c4759969e65234795cd906bf524b2d0234be54e5834c341046ea382d0c0182b5",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.ClarityPower>",
+          "name": null,
+          "value": 3
+        },
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "draw_cards",
+          "amount": 1
+        },
+        {
+          "kind": "apply_power",
+          "power": "Clarity",
+          "amount": 3,
+          "extra_draw_per_turn": 1,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<ClarityPower>(3), CardsVar(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__8: CardPileCmd.Draw(1), PowerCmd.Apply<ClarityPower>(3); ClarityPower adds +1 hand draw per turn and decrements 1 on AfterSideTurnStart"
+      ]
+    },
+    "COLORLESS_POTION": {
+      "class_name": "ColorlessPotion",
+      "fingerprint": "8c2cf637b23dace8074d6757536decebd14a87bfb2e6467e1e6a146a719d2006",
+      "raw_il_sha256": "4f17c13a76d4f5ef4e0cc39d45e5e1b696e95c09391691d59276a7873515b667",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "discover_card",
+          "pool": "colorless",
+          "choices": 3,
+          "free_this_turn": true
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__6: GetDistinctForCombat(ColorlessCardPool, 3), FromChooseACardScreen, SetToFreeThisTurn, AddGeneratedCardToCombat(Hand)"
+      ]
+    },
+    "COSMIC_CONCOCTION": {
+      "class_name": "CosmicConcoction",
+      "fingerprint": "d475e239875ad9fca4909af93ea8a062255217296a10711bd9ee3715fd821fa5",
+      "raw_il_sha256": "fb72a383264776ee9778b90a4c50dafd09e59a1ae52e89b49caa2151e1b659f1",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "regent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "generate_cards",
+          "pool": "colorless",
+          "count": 3,
+          "upgraded": true,
+          "free_this_turn": false
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__8: GetDistinctForCombat(ColorlessCardPool, 3), CardCmd.Upgrade each, AddGeneratedCardToCombat(Hand)"
+      ]
+    },
+    "CRYSTALLINE_EUPHORIA": {
+      "class_name": "CrystallineEuphoria",
+      "fingerprint": "1de327848747e902e1b111b4ba1cd66adf03ab7123025431d9be4f088e0a7bc1",
+      "raw_il_sha256": "08a9b7bad39b03411084191da1866879e25d1740f819176cb02296c7957e833a",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "fool",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "add_named_cards",
+          "card": "JOY",
+          "count": 3,
+          "upgraded": false
+        },
+        {
+          "kind": "fill_hand_with_card",
+          "card": "SADNESS"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: creates 3 Joy (0-cost Exhaust: +1 Energy, Draw 1) to Hand, then fills MaxCardsInHand - handCount with Sadness (Unplayable Retain Status)"
+      ]
+    },
+    "CUNNING_POTION": {
+      "class_name": "CunningPotion",
+      "fingerprint": "37493679b3c68dacc083f18c4ab0e7b3c15a07597a9facdc2ff8fd3a96ed46ca",
+      "raw_il_sha256": "ffb17d14cc707f6341bda1ff3936c3352bbb257c1e7c73a9bed4354fa020752c",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "silent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "add_named_cards",
+          "card": "SHIV",
+          "count": 3,
+          "upgraded": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: Shiv.CreateInHand(3), then CardCmd.Upgrade on each Shiv (6 damage each)"
+      ]
+    },
+    "CURE_ALL": {
+      "class_name": "CureAll",
+      "fingerprint": "ca0f65377a8757c152748264328d1c4936746fc1996d58088c641faa45464f09",
+      "raw_il_sha256": "0f9af5802b08cb7403f6dece61a3b222aab96c3e6b456ef7cc2a1df197dc679c",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "EnergyVar",
+          "name": null,
+          "value": 1
+        },
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_energy",
+          "amount": 1
+        },
+        {
+          "kind": "draw_cards",
+          "amount": 2
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: EnergyVar(1), CardsVar(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PlayerCmd.GainEnergy(1), CardPileCmd.Draw(2)"
+      ]
+    },
+    "DEXTERITY_POTION": {
+      "class_name": "DexterityPotion",
+      "fingerprint": "541e914dd8658b4ff7928d0f8e690b7c9b55462db3550a91f497f2443096bea8",
+      "raw_il_sha256": "b3ac20837ff2c1f284e3092fc08e9923caabdb3d1088448adca9fcbdafedd7ba",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.DexterityPower>",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Dexterity",
+          "amount": 2,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<DexterityPower>(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<DexterityPower>(target, 2)"
+      ]
+    },
+    "DISTILLED_CHAOS": {
+      "class_name": "DistilledChaos",
+      "fingerprint": "0a14b316a30d3840488e3b64aabf914b1eddee6d4688e0a89873ae5ed2c541fc",
+      "raw_il_sha256": "d44e367e65e95b32954ca083c679df067a3e37411a51f3a7a72b61cab47f6cc6",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "RepeatVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "autoplay_from_draw_pile",
+          "count": 3
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: RepeatVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__8: CardPileCmd.AutoPlayFromDrawPile(choiceContext, target.Player, 3)"
+      ]
+    },
+    "DROPLET_OF_PRECOGNITION": {
+      "class_name": "DropletOfPrecognition",
+      "fingerprint": "a688fcfcff6e356d1d75a0ffedadf108c8574c5881df6b6b7cfef0888d1ae741",
+      "raw_il_sha256": "f16254d5bb3c9d9aa83909330e17883939687b0d1b75283b493263526f8d9370",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "tutor_card",
+          "from_pile": "draw",
+          "count": 1,
+          "free_this_turn": false
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__6: CardSelectCmd.FromCombatPile(Draw(1), count=1), CardPileCmd.Add to Hand(2)"
+      ]
+    },
+    "DUPLICATOR": {
+      "class_name": "Duplicator",
+      "fingerprint": "3702c9065a62b078f14ff5b839e5d4633b8be204c51d8f387fc48c16effda986",
+      "raw_il_sha256": "69b338560f293bafa40a702cf4fb7f51c2d3547d876a28643d488d1c53c4c9a4",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Duplication",
+          "amount": 1,
+          "duration": "this_turn",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__6: PowerCmd.Apply<DuplicationPower>(target, 1); DuplicationPower.ModifyCardPlayCount adds +1 play to next card this turn"
+      ]
+    },
+    "ENERGY_POTION": {
+      "class_name": "EnergyPotion",
+      "fingerprint": "9b69756e2c0daa89d8fa90f601ebf469decf1be7818fe3771dd8f2ea32ef0620",
+      "raw_il_sha256": "7bc0f502c6e7ee6f48bcd7724f9889fddd3223f6bcf520fb2a19fa693ece74a7",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "EnergyVar",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_energy",
+          "amount": 2
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: EnergyVar(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PlayerCmd.GainEnergy(2, target.Player)"
+      ]
+    },
+    "ENTROPIC_BREW": {
+      "class_name": "EntropicBrew",
+      "fingerprint": "9779171e864e8a188f60e3de33423c46fa8ec0e0d68a93f7c63eebd5b4fe8088",
+      "raw_il_sha256": "db5fe2b158eb84c7a2690b1d23cd1967e4ec27de5b77e59904379954738b883e",
+      "status": "converted",
+      "usage": "anytime",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "fill_random_potions",
+          "pool": "out_of_combat",
+          "rarity_odds": {
+            "common": 0.65,
+            "uncommon": 0.25,
+            "rare": 0.1
+          }
+        }
+      ],
+      "evidence": [
+        "Usage=AnyTime(2), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__6: loops while targetPlayer.HasOpenPotionSlots calling PotionFactory.CreateRandomPotionOutOfCombat (rarity odds 0.10 Rare / 0.25 Uncommon / 0.65 Common from shared+character pool)"
+      ]
+    },
+    "ESSENCE_OF_DARKNESS": {
+      "class_name": "EssenceOfDarkness",
+      "fingerprint": "2f936b7b6a8d20ff213546ff78c5e0d4f37d621a249849c491c7c9ed3c0e185a",
+      "raw_il_sha256": "aeaf1f6416d9cc1bd24edcba2610aa73466365a5690dcb8cce8b6bed67b9fe7e",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "defect",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "channel_orb_per_slot",
+          "orb": "DARK"
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__8: loops i=0..OrbQueue.Capacity calling OrbCmd.Channel<DarkOrb>"
+      ]
+    },
+    "EXPLOSIVE_AMPOULE": {
+      "class_name": "ExplosiveAmpoule",
+      "fingerprint": "2a3b62271000f2c03cfa0d0cedbb61ba04639840f2d4f31d404c326c67a11fe1",
+      "raw_il_sha256": "da00b20febeae78a554e0b8f8fb5710f94b539d4c6fabe0dc9f62d47a4d40b89",
+      "status": "converted",
+      "usage": "combat",
+      "target": "all_enemies",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DamageVar",
+          "name": null,
+          "value": 10
+        }
+      ],
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 10,
+          "target": "all_enemies",
+          "unpowered": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DamageVar(10); Usage=CombatOnly(1), TargetType=AllEnemies(3), Rarity=Common(1)",
+        "<OnUse>d__8: CreatureCmd.Damage(HittableEnemies, 10)"
+      ]
+    },
+    "FAIRY_IN_A_BOTTLE": {
+      "class_name": "FairyInABottle",
+      "fingerprint": "97563c229ca144e1e3727a386b704b48a3c9aaf9a24b0236d968dfb33617e840",
+      "raw_il_sha256": "ed8a0221fb40520b570297e648d8ff6e48f906fdaa3c74cacfdd81f84afaf616",
+      "status": "converted",
+      "usage": "automatic",
+      "target": "self",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": false,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "prevent_death_and_heal_percent",
+          "percent": 30
+        }
+      ],
+      "evidence": [
+        "Usage=Automatic(3), TargetType=Self(1), Rarity=Rare(3), CanBeGeneratedInCombat=false",
+        "ShouldDie returns false for owner; <AfterPreventingDeath>d__10 calls OnUseWrapper; <OnUse>d__8 calls CreatureCmd.Heal(max(1, MaxHp * 0.3m))"
+      ]
+    },
+    "FIRE_POTION": {
+      "class_name": "FirePotion",
+      "fingerprint": "012d3c60507236c1cf79f671a0615f7f16d72f166936b6a7374981104c053f43",
+      "raw_il_sha256": "7a208f2a42cf0ab9c6b44a1ef1a1f42579ccb3214b28df032136751bcf348ae7",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DamageVar",
+          "name": null,
+          "value": 20
+        }
+      ],
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 20,
+          "target": "single_enemy",
+          "unpowered": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DamageVar(20); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Common(1)",
+        "<OnUse>d__8: CreatureCmd.Damage(target, 20)"
+      ]
+    },
+    "FLEX_POTION": {
+      "class_name": "FlexPotion",
+      "fingerprint": "60894f033e4c1f562710c0fec41aa92b40406ef45d9ea1d61cb374e0bbd39880",
+      "raw_il_sha256": "65193d372e8d4465dd5f2d670a1219a52404704a936e0b2d30cf37630e209d52",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>",
+          "name": null,
+          "value": 5
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "TemporaryStrength",
+          "amount": 5,
+          "duration": "this_turn",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<StrengthPower>(5); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<FlexPotionPower>(target, 5); FlexPotionPower inherits TemporaryStrengthPower (+5 Strength this turn)"
+      ]
+    },
+    "FOCUS_POTION": {
+      "class_name": "FocusPotion",
+      "fingerprint": "2e17837d0f7e129a0814a5617a6c31b2c82fb8f1932015c956d4f51be6155058",
+      "raw_il_sha256": "3b9bd954ec5f83c797d902de96c6182ca3d8cad6d202e2786489740fc20dbee7",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "defect",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.FocusPower>",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Focus",
+          "amount": 2,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<FocusPower>(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<FocusPower>(target, 2)"
+      ]
+    },
+    "FORTIFIER": {
+      "class_name": "Fortifier",
+      "fingerprint": "4304f9f77357f5bc37bab3f427736e70bb4ea2950734751b46dab24ce5d55d7d",
+      "raw_il_sha256": "8c9fb4506ae36866a787f0ede2c7f71b6c36437528a642a9e931cb0951d1ea04",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "multiply_block",
+          "add_multiplier": 2,
+          "total_multiplier": 3
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__8: CreatureCmd.GainBlock(target, target.Block * 2, ValueProp.Unpowered=4) -> triples current Block"
+      ]
+    },
+    "FOUL_POTION": {
+      "class_name": "FoulPotion",
+      "fingerprint": "e9a30ed1d4c65f4c0cea0f5763364cac60a834fc2070d17f69fe3cfa7513c57e",
+      "raw_il_sha256": "f1793639b815fa0d5df10ba037bd803e00bea88dccbd7a1a399a7d49c203cafb",
+      "status": "converted",
+      "usage": "anytime",
+      "target": "none",
+      "rarity": "event",
+      "pool": "event",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DamageVar",
+          "name": null,
+          "value": 12
+        },
+        {
+          "type": "GoldVar",
+          "name": null,
+          "value": 100
+        }
+      ],
+      "effects": [
+        {
+          "kind": "merchant_gain_gold",
+          "amount": 100
+        },
+        {
+          "kind": "combat_damage_all_creatures",
+          "amount": 12,
+          "unpowered": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DamageVar(12), GoldVar(100); Usage=AnyTime(2), TargetType=None(0), Rarity=Event(4)",
+        "<OnUse>d__10: if in combat damages all non-pet creatures for 12; if in MerchantRoom gains 100 Gold; if FakeMerchant calls FoulPotionThrown"
+      ]
+    },
+    "FRUIT_JUICE": {
+      "class_name": "FruitJuice",
+      "fingerprint": "059e239f15c85fa158d6a5a22bbcc6217bb59455eb7619456384a7a5e55bc492",
+      "raw_il_sha256": "b35a4842121fc13f585e3fd97faf7000a070e6d99498cc326adad6ce4b0d6e79",
+      "status": "converted",
+      "usage": "anytime",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": false,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "MaxHpVar",
+          "name": null,
+          "value": 5
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_max_hp",
+          "amount": 5
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: MaxHpVar(5); Usage=AnyTime(2), TargetType=AnyPlayer(5), Rarity=Rare(3), CanBeGeneratedInCombat=false",
+        "<OnUse>d__10: CreatureCmd.GainMaxHp(target, 5) (raises MaxHp by 5 and heals 5)"
+      ]
+    },
+    "FYSH_OIL": {
+      "class_name": "FyshOil",
+      "fingerprint": "4b3ad228c5c21c7556c466867fe187bd6ff6a56e1b75248bebf033273f90386a",
+      "raw_il_sha256": "65a2b7a2f8f51934c05dd175e907ff8b828951f47a21b7d4ac716db9f8e5cd00",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>",
+          "name": null,
+          "value": 1
+        },
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.DexterityPower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Strength",
+          "amount": 1,
+          "duration": "combat",
+          "target": "self"
+        },
+        {
+          "kind": "apply_power",
+          "power": "Dexterity",
+          "amount": 1,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<StrengthPower>(1), PowerVar<DexterityPower>(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PowerCmd.Apply<StrengthPower>(1), PowerCmd.Apply<DexterityPower>(1)"
+      ]
+    },
+    "GAMBLERS_BREW": {
+      "class_name": "GamblersBrew",
+      "fingerprint": "1d4b2b8961d39de259105a5e701593345275402baae710c1c6ec0d1deee99d29",
+      "raw_il_sha256": "0d2eeccd0e8513da551636b44157e0751eed003abaaf16f9b0c21d517ab0fbdf",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "discard_and_draw_any"
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__6: CardSelectCmd.FromHandForDiscard(0..999999999), CardCmd.DiscardAndDraw(selected.Count)"
+      ]
+    },
+    "GHOST_IN_A_JAR": {
+      "class_name": "GhostInAJar",
+      "fingerprint": "0dd23623d638a6ab24fc0e271a54304fbeb66de1fcefaaf1c2204afee3c4d782",
+      "raw_il_sha256": "fe9a765541e0fda7ee1738e730138dae021354a6f4c0898f57cbe81d442621bc",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "silent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.IntangiblePower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Intangible",
+          "amount": 1,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<IntangiblePower>(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: PowerCmd.Apply<IntangiblePower>(target, 1)"
+      ]
+    },
+    "GIGANTIFICATION_POTION": {
+      "class_name": "GigantificationPotion",
+      "fingerprint": "2ab017336c769c4c5333d596198521e1a23bae5c536ba4371afc9a36553fcf85",
+      "raw_il_sha256": "e2c8ed627a352114b54d9fd3cfe3cc99adca554ed26c40621ea70e2a35f6fe2b",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.GigantificationPower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Gigantification",
+          "amount": 1,
+          "damage_multiplier": 3,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<GigantificationPower>(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__8: PowerCmd.Apply<GigantificationPower>(target, 1); GigantificationPower.ModifyDamageMultiplicative returns 3m for next powered Attack card"
+      ]
+    },
+    "GLOWWATER_POTION": {
+      "class_name": "GlowwaterPotion",
+      "fingerprint": "19929ca7a7f404692417270e390488d9aecb6f4df3ad91d5d1e0ef573cf27fab",
+      "raw_il_sha256": "73ceb8dec93ee8eea757b4264efddd4dd735fbc7d242da188f0d7a88f0b44b3e",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "event",
+      "pool": "event",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 10
+        }
+      ],
+      "effects": [
+        {
+          "kind": "exhaust_hand_and_draw",
+          "draw_count": 10
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(10); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Event(4)",
+        "<OnUse>d__10: exhausts all cards in Hand(2), then CardPileCmd.Draw(10)"
+      ]
+    },
+    "HEART_OF_IRON": {
+      "class_name": "HeartOfIron",
+      "fingerprint": "b1895eedae84e7ad0a6551d25a8de68187ed76e6b410a6af1d723da1b65abb96",
+      "raw_il_sha256": "5ec71c6b4a347282cc367b819f2845b374043290cbca734c5f507e02f1929cdc",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.PlatingPower>",
+          "name": null,
+          "value": 7
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Plating",
+          "amount": 7,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<PlatingPower>(7); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PowerCmd.Apply<PlatingPower>(target, 7); PlatingPower grants Amount unpowered Block at turn end and decrements 1 each turn start"
+      ]
+    },
+    "KINGS_COURAGE": {
+      "class_name": "KingsCourage",
+      "fingerprint": "c957a4e3dd811eb0b25255f761ae1c5a36605c8c1a2510f4a373c7f68b4f0f2d",
+      "raw_il_sha256": "915492b9b9ec42744923ffed81b23edc6456b661405e3fc0bcb4dab4366e6d1d",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "regent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "ForgeVar",
+          "name": null,
+          "value": 15
+        }
+      ],
+      "effects": [
+        {
+          "kind": "forge",
+          "amount": 15
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: ForgeVar(15); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: ForgeCmd.Forge(15, target.Player)"
+      ]
+    },
+    "LIQUID_BRONZE": {
+      "class_name": "LiquidBronze",
+      "fingerprint": "c44fa3148072bdee4ba592840c4487e3b1f82f8040d50ceed0af48672b254eb2",
+      "raw_il_sha256": "320795d149d0db6eb5cd1f17da0480c20ee3cfebdcea95ccde6ee6b783cb3718",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.ThornsPower>",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Thorns",
+          "amount": 3,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<ThornsPower>(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PowerCmd.Apply<ThornsPower>(target, 3)"
+      ]
+    },
+    "LIQUID_MEMORIES": {
+      "class_name": "LiquidMemories",
+      "fingerprint": "acc415117cc56a62d6ca1999e4656b0cef50a10ab763f2b251ddaab4b1f19a1c",
+      "raw_il_sha256": "3ef2f3e27d12580cd210f6f985df8aa372b931a052b99cd3f90645451580a99d",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "tutor_card",
+          "from_pile": "discard",
+          "count": 1,
+          "free_this_turn": true
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__6: CardSelectCmd.FromCombatPile(Discard(3), count=1), SetToFreeThisTurn, CardPileCmd.Add to Hand(2)"
+      ]
+    },
+    "LUCKY_TONIC": {
+      "class_name": "LuckyTonic",
+      "fingerprint": "7f0caf6fac57c14eddf221fddfbcd5c0a1cc11a3ac7d6113d069c3355a11e0b8",
+      "raw_il_sha256": "0adc739995a64dbb0a8960bcad5fea88587f6387d2341999a35c4db2faabeb74",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.BufferPower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Buffer",
+          "amount": 1,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<BufferPower>(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: PowerCmd.Apply<BufferPower>(target, 1)"
+      ]
+    },
+    "MAZALETHS_GIFT": {
+      "class_name": "MazalethsGift",
+      "fingerprint": "138f5c1ee4d67eb6aa1247e8e4011e377eb8d89bcf664d1d41755b20ab59a195",
+      "raw_il_sha256": "ea4621f4c755523b23eac016f5a04bf2df1eced77cbb880389e39da4a6c5efa4",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.RitualPower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Ritual",
+          "amount": 1,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<RitualPower>(1); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: PowerCmd.Apply<RitualPower>(target, 1); RitualPower grants +1 Strength at end of each turn"
+      ]
+    },
+    "OROBIC_ACID": {
+      "class_name": "OrobicAcid",
+      "fingerprint": "acd7c6b9e2906a4271ee843e08d695d4159c5d8dd42f6c49f93c9a2fe9d6eaf7",
+      "raw_il_sha256": "100eda303511d8a0a59f82e12ec4940ba4c50470e12ed17c095c3436590cb02e",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "generate_cards",
+          "pool": "character_one_of_each_type",
+          "types": [
+            "Attack",
+            "Skill",
+            "Power"
+          ],
+          "count": 3,
+          "free_this_turn": true,
+          "upgraded": false
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__6: generates 1 Attack(1) + 1 Skill(2) + 1 Power(3) from character unlocked pool, SetToFreeThisTurn on all 3, AddGeneratedCardsToCombat(Hand)"
+      ]
+    },
+    "POISON_POTION": {
+      "class_name": "PoisonPotion",
+      "fingerprint": "610ae632c7d6f37c966fbc2c31e1e63aec2018bca8f372d6b1c967629f99b099",
+      "raw_il_sha256": "f2c52e661d36911fc71e6d3486767574e988769aab3309809c5c77cc51d8f02f",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "common",
+      "pool": "silent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.PoisonPower>",
+          "name": null,
+          "value": 6
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Poison",
+          "amount": 6,
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<PoisonPower>(6); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<PoisonPower>(target, 6)"
+      ]
+    },
+    "POTION_OF_BINDING": {
+      "class_name": "PotionOfBinding",
+      "fingerprint": "e3756aa03acc9955b8efdcd9fb42142604814c834daeafacfc124540849cc344",
+      "raw_il_sha256": "ed20c88232ff63c94959b17de72a843c4044138d390dbbd31b71f3acbfc41a67",
+      "status": "converted",
+      "usage": "combat",
+      "target": "all_enemies",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.VulnerablePower>",
+          "name": null,
+          "value": 1
+        },
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.WeakPower>",
+          "name": null,
+          "value": 1
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Weak",
+          "amount": 1,
+          "target": "all_enemies"
+        },
+        {
+          "kind": "apply_power",
+          "power": "Vulnerable",
+          "amount": 1,
+          "target": "all_enemies"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<VulnerablePower>(1), PowerVar<WeakPower>(1); Usage=CombatOnly(1), TargetType=AllEnemies(3), Rarity=Uncommon(2)",
+        "<OnUse>d__10: applies WeakPower(1) and VulnerablePower(1) to all HittableEnemies"
+      ]
+    },
+    "POTION_OF_CAPACITY": {
+      "class_name": "PotionOfCapacity",
+      "fingerprint": "098da8ce674ab95bd4d5f2d9ff9cbd91ef3ba45bd99bafb549a6e929fa07afb5",
+      "raw_il_sha256": "57c039aee0fe4792f81746c843a45176dcee77a481ec01aee077819b68d29f84",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "defect",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "RepeatVar",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "add_orb_slots",
+          "amount": 2
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: RepeatVar(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__8: OrbCmd.AddSlots(target.Player, 2)"
+      ]
+    },
+    "POTION_OF_DOOM": {
+      "class_name": "PotionOfDoom",
+      "fingerprint": "2edd3a64ad089a7fd0e9aa88032d4b0c5f06194765d8eff6346b30838898e7fa",
+      "raw_il_sha256": "792f111b3511682a098ec4a5c85ef7571c4723fb099b86ab788ade9a8004a461",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "common",
+      "pool": "necrobinder",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.DoomPower>",
+          "name": null,
+          "value": 33
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Doom",
+          "amount": 33,
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<DoomPower>(33); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<DoomPower>(target, 33)"
+      ]
+    },
+    "POTION_SHAPED_ROCK": {
+      "class_name": "PotionShapedRock",
+      "fingerprint": "a7d2c91e084f33c8a8d2cb8f45dab70008737f9a8bf242c4f7af823d3ef1e740",
+      "raw_il_sha256": "3653492fb004344ada2ed65a5c1ae5c17441c0bd121688ce514838f950ca341d",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "token",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DamageVar",
+          "name": null,
+          "value": 15
+        }
+      ],
+      "effects": [
+        {
+          "kind": "deal_damage",
+          "amount": 15,
+          "target": "single_enemy",
+          "unpowered": true
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DamageVar(15); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Token(5)",
+        "<OnUse>d__8: CreatureCmd.Damage(target, 15)"
+      ]
+    },
+    "POT_OF_GHOULS": {
+      "class_name": "PotOfGhouls",
+      "fingerprint": "612a912c80f5db46d04c8c16cce1c3858b08d3ce74c0e196c76955461f5b19ef",
+      "raw_il_sha256": "aa24b21fd307be670e4853fec3be42896e3decd9b7e9302c7146ddf2dd590cf1",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "necrobinder",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "add_named_cards",
+          "card": "SOUL",
+          "count": 2,
+          "upgraded": false
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: Soul.CreateInHand(2) (each Soul is 0-cost Exhaust: Draw 2)"
+      ]
+    },
+    "POWDERED_DEMISE": {
+      "class_name": "PowderedDemise",
+      "fingerprint": "e0ec05c0fc01575f8dcbcbffead6fa8a926e4fb37cdeac5a2dfb202bef3f42f4",
+      "raw_il_sha256": "25f2addbedcafe090dbc0418d94fb9e6fcf8e61702cac2eab8cf1e0ea96d7132",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "DynamicVar",
+          "name": "Demise",
+          "value": 9
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Demise",
+          "amount": 9,
+          "duration": "combat",
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: DynamicVar(Demise=9); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Uncommon(2)",
+        "<OnUse>d__9: PowerCmd.Apply<DemisePower>(target, 9); DemisePower deals 9 Unblockable|Unpowered damage at end of every enemy turn without decrement"
+      ]
+    },
+    "POWER_POTION": {
+      "class_name": "PowerPotion",
+      "fingerprint": "9b75cec5882cbf568e3bf40399d92d242b02a272dcefa60e6eae5f570ec9e570",
+      "raw_il_sha256": "aedbfdee89bf6766dcb90e2785b3ad0e8f6b87d2d63107d0933ad4c8b86a61df",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "discover_card",
+          "pool": "character_power",
+          "choices": 3,
+          "free_this_turn": true
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__6: GetDistinctForCombat(CardType==Power(3), 3), FromChooseACardScreen, SetToFreeThisTurn, AddGeneratedCardToCombat(Hand)"
+      ]
+    },
+    "PRECISION_POTION": {
+      "class_name": "PrecisionPotion",
+      "fingerprint": "b8819be7f29c0d6eb37047458390a20893fc14fa08440c588da0f1a78250256d",
+      "raw_il_sha256": "e0286621c67335a6d8b92113e030f6bd0b8f5a603286ae787e03edc2dc685d03",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "fool",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.AimPower>",
+          "name": null,
+          "value": 21
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Aim",
+          "amount": 21,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<AimPower>(21); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<AimPower>(target, 21) (+21 damage on next powered arrow attack)"
+      ]
+    },
+    "RADIANT_TINCTURE": {
+      "class_name": "RadiantTincture",
+      "fingerprint": "56ec50bf7392fae226458d2469438a582bbe8ca1986d7023063f5ee2564cb56b",
+      "raw_il_sha256": "94333970dd18fbcb24128dcf32a2dc703a9e951b85bb9fce212f254a09d6d89a",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "EnergyVar",
+          "name": null,
+          "value": 1
+        },
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.RadiancePower>",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_energy",
+          "amount": 1
+        },
+        {
+          "kind": "apply_power",
+          "power": "Radiance",
+          "amount": 3,
+          "energy_per_turn": 1,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: EnergyVar(1), PowerVar<RadiancePower>(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PlayerCmd.GainEnergy(1), PowerCmd.Apply<RadiancePower>(3); RadiancePower grants +1 Energy on AfterEnergyReset and decrements 1"
+      ]
+    },
+    "REGEN_POTION": {
+      "class_name": "RegenPotion",
+      "fingerprint": "beee3b1fae9d16c90c2630481647f0f640812e59efeb93f6311df773c96afd7e",
+      "raw_il_sha256": "3e3ac6bd7f9953a6bcef4d1d2bb584dce3b3ca4bc772f0aed091d1ca38f18c89",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": false,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.RegenPower>",
+          "name": null,
+          "value": 5
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Regen",
+          "amount": 5,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<RegenPower>(5); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2), CanBeGeneratedInCombat=false",
+        "<OnUse>d__12: PowerCmd.Apply<RegenPower>(target, 5); RegenPower heals Amount at turn end and decrements 1 (5+4+3+2+1=15 HP)"
+      ]
+    },
+    "SHACKLING_POTION": {
+      "class_name": "ShacklingPotion",
+      "fingerprint": "12bdd064d8c569a47d21e670e089145d40fbc6437a8fa69ec564b014e7d4ac8c",
+      "raw_il_sha256": "db358ddb82534489361b2432bd37cc08a0488b1e18d4f4ce24b1f4c71f2af6fd",
+      "status": "converted",
+      "usage": "combat",
+      "target": "all_enemies",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>",
+          "name": null,
+          "value": 7
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "TemporaryStrengthLoss",
+          "amount": 7,
+          "duration": "this_turn",
+          "target": "all_enemies"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<StrengthPower>(7); Usage=CombatOnly(1), TargetType=AllEnemies(3), Rarity=Rare(3)",
+        "<OnUse>d__10: PowerCmd.Apply<ShacklingPotionPower>(HittableEnemies, 7); ShacklingPotionPower inherits TemporaryStrengthPower with IsPositive=false (-7 Str this turn)"
+      ]
+    },
+    "SHIP_IN_A_BOTTLE": {
+      "class_name": "ShipInABottle",
+      "fingerprint": "e23dd03b4f5e0fd37422d754567ae4c87e30ea427426db958172a53e4f6f39d9",
+      "raw_il_sha256": "6a60e467258965d9acd5c69c124a365395f92501add624ca86a1d60961ff316f",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "BlockVar",
+          "name": null,
+          "value": 10
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_block",
+          "amount": 10,
+          "unpowered": true
+        },
+        {
+          "kind": "apply_power",
+          "power": "BlockNextTurn",
+          "amount": 10,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: BlockVar(10); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__10: CreatureCmd.GainBlock(10), PowerCmd.Apply<BlockNextTurnPower>(10)"
+      ]
+    },
+    "SKILL_POTION": {
+      "class_name": "SkillPotion",
+      "fingerprint": "5fe0b183bfac0428f336e6519d86c3d870b91d9c00b884bd67aa0d40148f1e4d",
+      "raw_il_sha256": "282dfdddedf455d9117790051d9b7335b1b5b471d2e2f6d90ad759de56db10ce",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "discover_card",
+          "pool": "character_skill",
+          "choices": 3,
+          "free_this_turn": true
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__6: GetDistinctForCombat(CardType==Skill(2), 3), FromChooseACardScreen, SetToFreeThisTurn, AddGeneratedCardToCombat(Hand)"
+      ]
+    },
+    "SNECKO_OIL": {
+      "class_name": "SneckoOil",
+      "fingerprint": "a241f4914e8dfd730d24340fb9e3dff960f338758372c13032cf313ff175e9c5",
+      "raw_il_sha256": "9c6e1dc4f6629fd08abeef4be6f454923ccae64cdfbea66e1d7c7f5eaf4045b3",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 7
+        }
+      ],
+      "effects": [
+        {
+          "kind": "draw_cards",
+          "amount": 7
+        },
+        {
+          "kind": "randomize_hand_costs",
+          "min_cost": 0,
+          "max_cost": 3
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(7); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "<OnUse>d__12: CardPileCmd.Draw(7), then for every non-X card in Hand sets energy cost to Rng.NextInt(4) (uniform 0..3)"
+      ]
+    },
+    "SOLDIERS_STEW": {
+      "class_name": "SoldiersStew",
+      "fingerprint": "70f8cf91710d0ae52c3d0c22d46cc892b0012a3c8a393008c627e1ca156ca6b0",
+      "raw_il_sha256": "f11b3c550366a58b21e6c175328d6ab306e8fca9d6ee28efe815d40d14d0f675",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "rare",
+      "pool": "ironclad",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "add_replay_to_tagged_cards",
+          "tag": "Strike",
+          "amount": 1
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Rare(3)",
+        "OnUse: filters PlayerCombatState.AllCards by CardTag.Strike(1) and increments BaseReplayCount += 1 for the combat"
+      ]
+    },
+    "SPEED_POTION": {
+      "class_name": "SpeedPotion",
+      "fingerprint": "04545f190730d530c9d7d9c1a966d09388d54ff10f10d0744dd883c386b1c88f",
+      "raw_il_sha256": "23265a57c3a43d474e540647d0b5a1b0e520e7e783e9e9b27915670f14fc62e3",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.DexterityPower>",
+          "name": null,
+          "value": 5
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "TemporaryDexterity",
+          "amount": 5,
+          "duration": "this_turn",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<DexterityPower>(5); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<SpeedPotionPower>(target, 5); SpeedPotionPower inherits TemporaryDexterityPower (+5 Dexterity this turn)"
+      ]
+    },
+    "STABLE_SERUM": {
+      "class_name": "StableSerum",
+      "fingerprint": "5915667704f32f50eda150998e94c8c19633e167613ca7829c1c8c0a25629f5a",
+      "raw_il_sha256": "35f1496a8ed03a333582569246c4216c380beac33bab2bf1442ebbe14f038122",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "RepeatVar",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "RetainHand",
+          "amount": 2,
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: RepeatVar(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__10: PowerCmd.Apply<RetainHandPower>(target, 2)"
+      ]
+    },
+    "STAR_POTION": {
+      "class_name": "StarPotion",
+      "fingerprint": "8f623ef75d46a178fdbe61438fe22b7425daeadebc5d0e9c178823718fd77ee1",
+      "raw_il_sha256": "fde710413091e256b8badd00af9b9a5bcef65b35828e3a25256a1bee74f334cd",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "regent",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "StarsVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "gain_stars",
+          "amount": 3
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: StarsVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__8: PlayerCmd.GainStars(3, target.Player)"
+      ]
+    },
+    "STRENGTH_POTION": {
+      "class_name": "StrengthPotion",
+      "fingerprint": "970723661c77342d3d2127cab906e20deb85fd9e6ef8dfba270454c69c184a6d",
+      "raw_il_sha256": "996e18502a7a55c2baabdd46cf8ecb9360da5b4c42d73adac9b75e77dc46dede",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>",
+          "name": null,
+          "value": 2
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Strength",
+          "amount": 2,
+          "duration": "combat",
+          "target": "self"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<StrengthPower>(2); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<StrengthPower>(target, 2)"
+      ]
+    },
+    "SWIFT_POTION": {
+      "class_name": "SwiftPotion",
+      "fingerprint": "cea0093045aa3d471efb187bf0424868e0869aba4c7b7b38254d4b022d8efd9d",
+      "raw_il_sha256": "7d8934357056d714f9935a3a1be47b9181163863ef3ebe8d65019f3978df3446",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "CardsVar",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "draw_cards",
+          "amount": 3
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: CardsVar(3); Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Common(1)",
+        "<OnUse>d__8: CardPileCmd.Draw(3)"
+      ]
+    },
+    "TOUCH_OF_INSANITY": {
+      "class_name": "TouchOfInsanity",
+      "fingerprint": "9f90bbc57ceec7b2497704237af1dc2981a7614ac1257b807f910049eea3c1b0",
+      "raw_il_sha256": "acc4f2a2f35c04f27ab10fd4785865745225a68eb21af763a8b6196eed1df960",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_player",
+      "rarity": "uncommon",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [],
+      "effects": [
+        {
+          "kind": "set_hand_card_free_this_combat",
+          "count": 1
+        }
+      ],
+      "evidence": [
+        "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
+        "<OnUse>d__6: CardSelectCmd.FromHand(1, filter=CostsEnergyOrStars), CardModel.SetToFreeThisCombat"
+      ]
+    },
+    "VULNERABLE_POTION": {
+      "class_name": "VulnerablePotion",
+      "fingerprint": "ad4c74ecb68f071dfeea8215e8d7cef1ef0c7cd8133a978fee74e5f0efc3a5cf",
+      "raw_il_sha256": "9ca2cefc7359b5c2b6bd26d70119469b9a67fe7511147c8b01526cf75f1475c4",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.VulnerablePower>",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Vulnerable",
+          "amount": 3,
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<VulnerablePower>(3); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<VulnerablePower>(target, 3)"
+      ]
+    },
+    "WEAK_POTION": {
+      "class_name": "WeakPotion",
+      "fingerprint": "10585d594a441196d3ef34d8b4274b823d9698d39aa7933402640f91351642bc",
+      "raw_il_sha256": "b20129461dd966e490ca7d6d119ade39f8c6607edde31aef4bdb75be6455d64f",
+      "status": "converted",
+      "usage": "combat",
+      "target": "any_enemy",
+      "rarity": "common",
+      "pool": "shared",
+      "can_be_generated_in_combat": true,
+      "multiplayer_only": false,
+      "canonical_vars": [
+        {
+          "type": "PowerVar`1<MegaCrit.Sts2.Core.Models.Powers.WeakPower>",
+          "name": null,
+          "value": 3
+        }
+      ],
+      "effects": [
+        {
+          "kind": "apply_power",
+          "power": "Weak",
+          "amount": 3,
+          "target": "enemy"
+        }
+      ],
+      "evidence": [
+        "CanonicalVars: PowerVar<WeakPower>(3); Usage=CombatOnly(1), TargetType=AnyEnemy(2), Rarity=Common(1)",
+        "<OnUse>d__10: PowerCmd.Apply<WeakPower>(target, 3)"
+      ]
+    }
+  }
+}

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 import math
-from typing import Iterable
+from typing import Any, Iterable, Mapping
 
 from advisor.choice_effects import AssessmentDraft, ChoiceEffect, EffectBundle
 from advisor.decision_core import WorldState
@@ -381,6 +381,159 @@ def contains_kind(effects: Iterable[ChoiceEffect], kind: str) -> bool:
     return any(effect.kind == kind for effect in effects)
 
 
+_RELIC_FITNESS_TO_EVENT_SCALE = 6.0
+_BLOCKING_RELIC_GAP_PREFIXES = (
+    "relic_fact_missing:",
+    "relic_fact_unreviewed:",
+    "relic_mechanic_unsupported:",
+    "relic_choice:between_fights_unmodeled:",
+    "relic_choice:obtain_unmodeled:",
+)
+
+
+def _bundle_health_totals(bundle: EffectBundle) -> tuple[int, int]:
+    hp_total = 0
+    max_hp_total = 0
+    for effect in bundle.effects:
+        if effect.certainty != "exact" or effect.amount is None:
+            continue
+        if effect.kind == "hp_delta":
+            hp_total += int(effect.amount)
+        elif effect.kind == "max_hp_delta":
+            max_hp_total += int(effect.amount)
+    return hp_total, max_hp_total
+
+
+def _score_relic_effect(
+    draft: AssessmentDraft,
+    budget: ResourceBudget,
+    effect: ChoiceEffect,
+    world: WorldState,
+    repository: RelationalRepository,
+    *,
+    bundle_hp_delta: int,
+    bundle_max_hp_delta: int,
+    relic_valuation: tuple[float | None, Mapping[str, Any], tuple[str, ...]] | None,
+) -> None:
+    if not effect.entity_id:
+        draft.gap(f"effect:{effect.kind}:entity_missing")
+        return
+    entity = repository.find_relic(effect.entity_id)
+    if entity is None:
+        draft.gap(f"unknown_relic:{effect.entity_id}")
+        return
+    relic_id = str(effect.entity_id).strip().upper()
+    if (
+        effect.kind == "add_relic"
+        and relic_valuation is not None
+        and repository.find_assembly_fact("relics", relic_id) is not None
+    ):
+        baseline, values, context_gaps = relic_valuation
+        value = values.get(relic_id)
+        if baseline is None or value is None or value.raw is None:
+            for gap in (
+                *(value.gaps if value is not None else ()),
+                *context_gaps,
+            ) or (f"relic:valuation_unavailable:{relic_id}",):
+                draft.gap(gap)
+            return
+
+        deck_delta = float(value.raw) - float(baseline)
+        res_delta = 0.0
+        if value.resources:
+            relic_hp = float(value.resources.get("hp") or 0.0)
+            relic_max_hp = float(value.resources.get("max_hp") or 0.0)
+            if budget.health.known:
+                hp = int(budget.health.hp or 0)
+                max_hp = int(budget.health.max_hp or 0)
+                floor = int(budget.health.safety_floor or 1)
+                if relic_max_hp < 0:
+                    after_max = max_hp + min(0, bundle_max_hp_delta) + int(relic_max_hp)
+                    if after_max <= 0:
+                        draft.gap("resource:max_hp_effect_infeasible")
+                        return
+                    if min(hp, after_max) < floor and not draft.safety_violation:
+                        draft.safety_violation = True
+                        draft.add(
+                            "hp_safety_floor_violation",
+                            -80.0,
+                            "获得该遗物的最大生命代价无法维持当前安全底线。",
+                            "survival",
+                        )
+                if relic_hp < 0:
+                    after_hp = max(0, min(max_hp, hp + min(0, bundle_hp_delta) + int(relic_hp)))
+                    if after_hp < floor and not draft.safety_violation:
+                        draft.safety_violation = True
+                        draft.add(
+                            "hp_safety_floor_violation",
+                            -80.0,
+                            "获得该遗物的生命代价会使生命低于当前安全底线。",
+                            "survival",
+                        )
+
+            from advisor.resource_exchange import (
+                CAMPFIRE_KEY,
+                PARAMETERS_KEY as EXCHANGE_KEY,
+                parameter_gaps,
+                resource_points,
+            )
+
+            exchange = repository.mechanic_constant(EXCHANGE_KEY)
+            campfire = repository.mechanic_constant(CAMPFIRE_KEY)
+            exchange_gaps = parameter_gaps(exchange, campfire)
+            if exchange_gaps:
+                for gap in exchange_gaps:
+                    draft.gap(gap)
+                return
+            res_delta, _, res_gaps = resource_points(
+                value.resources,
+                world,
+                exchange,
+                campfire,
+            )
+            if res_gaps:
+                for gap in res_gaps:
+                    draft.gap(gap)
+                return
+
+        unmodeled_gaps = tuple(
+            gap for gap in value.gaps
+            if gap.startswith(_BLOCKING_RELIC_GAP_PREFIXES)
+        )
+        if unmodeled_gaps and abs(deck_delta) < 1e-9 and not value.resources:
+            for gap in unmodeled_gaps:
+                draft.gap(gap)
+            return
+
+        scaled = max(
+            -25.0,
+            min(25.0, (deck_delta + res_delta) * _RELIC_FITNESS_TO_EVENT_SCALE),
+        )
+        name = str(entity.get("name") or relic_id)
+        notes = "，".join(value.notes) if getattr(value, "notes", None) else ""
+        message = (
+            f"按结构化遗物评估计入 {name}"
+            + (f"（{notes}）" if notes else "的当前局面价值。")
+        )
+        draft.add(
+            "relic_change",
+            scaled,
+            message,
+            "long_term_growth" if scaled >= 0 else "survival",
+        )
+        for gap in (*value.gaps, *context_gaps):
+            draft.gap(gap, blocking=False)
+        return
+
+    delta = 8.0 if effect.kind == "add_relic" else -8.0
+    draft.add(
+        "relic_change",
+        delta,
+        "按结构化遗物身份计入长期资源变化。",
+        "long_term_growth",
+    )
+
+
 def score_effect_bundle(
     draft: AssessmentDraft,
     budget: ResourceBudget,
@@ -389,6 +542,7 @@ def score_effect_bundle(
     repository: RelationalRepository,
     *,
     replacement_supported: bool = False,
+    relic_valuation: tuple[float | None, Mapping[str, Any], tuple[str, ...]] | None = None,
 ) -> None:
     """Score an allowlisted effect bundle without interpreting any text."""
     score_resource_effects(
@@ -399,6 +553,7 @@ def score_effect_bundle(
     )
     from advisor.deck_edit_value import score_deck_effect
 
+    bundle_hp_delta, bundle_max_hp_delta = _bundle_health_totals(bundle)
     for effect in bundle.effects:
         if effect.certainty != "exact":
             continue
@@ -410,19 +565,15 @@ def score_effect_bundle(
         }:
             score_deck_effect(draft, effect, world, repository)
         elif effect.kind in {"add_relic", "remove_relic"}:
-            if not effect.entity_id:
-                draft.gap(f"effect:{effect.kind}:entity_missing")
-                continue
-            entity = repository.find_relic(effect.entity_id)
-            if entity is None:
-                draft.gap(f"unknown_relic:{effect.entity_id}")
-                continue
-            delta = 8.0 if effect.kind == "add_relic" else -8.0
-            draft.add(
-                "relic_change",
-                delta,
-                "按结构化遗物身份计入长期资源变化。",
-                "long_term_growth",
+            _score_relic_effect(
+                draft,
+                budget,
+                effect,
+                world,
+                repository,
+                bundle_hp_delta=bundle_hp_delta,
+                bundle_max_hp_delta=bundle_max_hp_delta,
+                relic_valuation=relic_valuation,
             )
         elif effect.kind in {"add_potion", "remove_potion"}:
             if not effect.entity_id:

@@ -58,6 +58,20 @@ class CurrentCatalogTests(unittest.TestCase):
         self.assertEqual(self.cards["HYPERBEAM"]["damage"], 24)
         self.assertIn("本回合", self.cards["HYPERBEAM"]["description"])
 
+    def test_v0114_fool_additions_removals_and_reworks_are_synced(self):
+        self.assertNotIn("RAPID_SHOT", self.cards)
+        self.assertNotIn("FREE_CARD", {p["id"] for p in self.catalog["powers"]})
+        self.assertEqual(
+            (self.cards["TWIN_SHOT"]["name"], self.cards["TWIN_SHOT"]["cost"], self.cards["TWIN_SHOT"]["damage"]),
+            ("双重射击", 1, 7),
+        )
+        self.assertEqual(
+            (self.cards["OPTIMISM"]["name"], self.cards["OPTIMISM"]["cost"], self.cards["OPTIMISM"]["keywords_key"]),
+            ("乐观", 1, ["Exhaust"]),
+        )
+        self.assertEqual((self.cards["ARROW_STAB"]["cost"], self.cards["ARROW_STAB"]["damage"]), (2, 13))
+        self.assertEqual((self.cards["THE_SHOT"]["cost"], self.cards["THE_SHOT"]["damage"]), (0, 20))
+
 
 if __name__ == "__main__":
     unittest.main()

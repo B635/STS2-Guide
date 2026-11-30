@@ -54,7 +54,7 @@ EFFECT_KEYS = frozenset({
     # With ``per_x``: the upgraded card counts X + this (Tempest, Malaise).
     "bonus_if_upgraded",
     # Osty attacks (``source: osty``) and Fool arrow shots (``source: arrow``).
-    "source", "aim_multiplier", "owner_only", "times", "multiply_if",
+    "source", "aim_multiplier", "aim_multiplier_upgrade", "owner_only", "times", "multiply_if",
     # enemy_strength_down: until the enemy's turn ends, or for the combat.
     "lasting",
     # Power facts scale an effect by the stacks applied; ``unpowered`` only
@@ -86,7 +86,7 @@ SCALE_SOURCES = frozenset({
     "other_osty_attack_cards", "times_drawn_this_combat", "star_cost_cards", "x_value",
     "enemies_killed_by_this_card", "energy_after_cost", "own_exhausted_damage",
     # Fool melodies.
-    "melodies_this_turn", "melody_cards_in_combat",
+    "melodies_this_turn", "melody_cards_in_combat", "cho_or_ki_cards_in_combat",
     # From the previous pass at an average moment (see ``_estimate``).
     "cards_drawn_this_combat", "draw_pile", "target_debuff_types", "discards_this_turn",
     "hand_space", "enemy_count", "orbs_channeled_this_combat", "lightning_channeled_this_combat",
@@ -99,7 +99,7 @@ EFFECT_CONDITIONS = frozenset({
     "target_impaled", "target_impaled_at_play_start", "has_arrow", "shot_succeeded",
     "melody_played_this_turn", "melodies_this_turn_at_least",
 })
-NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "times")
+NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "aim_multiplier_upgrade", "times")
 # Effects that act on a set of cards and may restrict it with ``filter``
 # (see ``_card_set_unsupported``); they have no amount, only a count.
 CARD_SET_EFFECTS = frozenset({"exhaust_other", "discard", "upgrade_cards"})
@@ -392,7 +392,9 @@ def effect_unsupported(effect: object) -> Optional[str]:
             return f"effect_value:{key}"
     if "owner_only" in effect and kind != "dislodge_arrow":
         return "effect_key:owner_only"
-    if "aim_multiplier" in effect and (kind != "damage" or effect.get("source") != "arrow"):
+    if ("aim_multiplier" in effect or "aim_multiplier_upgrade" in effect) and (
+        kind != "damage" or effect.get("source") != "arrow"
+    ):
         return "effect_key:aim_multiplier"
     if "times" in effect and not (
         (kind == "block" and isinstance(effect.get("times"), (int, float)) and not isinstance(effect.get("times"), bool))
@@ -1170,6 +1172,9 @@ def card_profile(
         if upgraded and effect.get("hits_upgrade"):
             # Some upgrades add hits rather than damage (e.g. Sword Boomerang).
             resolved["hits"] = float(effect.get("hits") or 1) + float(effect["hits_upgrade"])
+        if upgraded and effect.get("aim_multiplier_upgrade"):
+            # Some upgrades raise the arrow Aim multiplier (e.g. Heavy Shot v0.114.0).
+            resolved["aim_multiplier"] = float(effect.get("aim_multiplier") or 1.0) + float(effect["aim_multiplier_upgrade"])
         if effect is growth:
             resolved["grows_own_damage"] = True
         effects.append(resolved)
@@ -1566,6 +1571,7 @@ class _Engine:
             "OstyAttack": float(sum(1 for c in self.known if "OstyAttack" in c.tags)),
             "star_cost": float(sum(1 for c in self.known if c.star_cost is not None)),
             "melody_cards": float(sum(1 for c in self.known if c.tags & set(MELODY_TAGS))),
+            "cho_or_ki_cards": float(sum(1 for c in self.known if c.tags & {"Cho", "Ki"})),
         }
         self._cost_cache: Dict[int, Optional[float]] = {}
         self.last_plays: Dict[int, float] = {}
@@ -2484,6 +2490,7 @@ class _Engine:
         estimates["star_cost_cards"] = self.deck_counts["star_cost"]
         estimates["melodies_this_turn"] = self._melodies_for_card(card)
         estimates["melody_cards_in_combat"] = self.deck_counts["melody_cards"]
+        estimates["cho_or_ki_cards_in_combat"] = self.deck_counts["cho_or_ki_cards"]
         estimates["x_value"] = self.card_x.get(id(card), self.x_value)
         # Energy left after paying for this card, at an average moment.
         estimates["energy_after_cost"] = max(0.0, self.supply - (self._cost(card) or 0.0)) / 2.0

@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from advisor.decision_core import PolicyRegistry
@@ -2136,7 +2137,7 @@ class HighCostAffordabilityTests(unittest.TestCase):
 
 
 class FoolMechanicsTests(unittest.TestCase):
-    """Fool (v0.113.1) shared-kernel mechanics: arrows, Impaled, Aim, Stretch, melodies."""
+    """Fool (v0.114.0) shared-kernel mechanics: arrows, Impaled, Aim, Stretch, melodies."""
 
     @classmethod
     def setUpClass(cls):
@@ -2193,7 +2194,10 @@ class FoolMechanicsTests(unittest.TestCase):
         defend = self.profile("DEFEND_FOOL")[0]
         shot = self.profile("FOOLISH_SHOT")[0]
         heavy = self.profile("HEAVY_SHOT")[0]
-        rapid = self.profile("RAPID_SHOT")[0]
+        heavy_plus, heavy_plus_gaps = self.profile("HEAVY_SHOT", 1)
+        self.assertEqual(heavy_plus_gaps, ())
+        twin, twin_gaps = self.profile("TWIN_SHOT")
+        self.assertEqual(twin_gaps, ())
         # Aim has 0 value without arrow shots.
         no_shot_deck = [strike] * 4 + [defend] * 4
         self.assertAlmostEqual(
@@ -2201,16 +2205,19 @@ class FoolMechanicsTests(unittest.TestCase):
             self.fight(no_shot_deck)["frontload"],
             places=9,
         )
-        # With arrow shots, SongBow and Nock add frontload, and HeavyShot (2x) / RapidShot (3 hits) gain more per Aim.
+        # With arrow shots, SongBow and Nock add frontload; HeavyShot (3x, 4x+) > TwinShot (2 hits) > FoolishShot (1x).
         one_shot = [strike] * 4 + [defend] * 3 + [shot]
+        twin_deck = [strike] * 4 + [defend] * 3 + [twin]
         heavy_deck = [strike] * 4 + [defend] * 3 + [heavy]
-        rapid_deck = [strike] * 4 + [defend] * 3 + [rapid]
+        heavy_plus_deck = [strike] * 4 + [defend] * 3 + [heavy_plus]
         gain_one = self.fight(one_shot, [song_bow])["frontload"] - self.fight(one_shot)["frontload"]
+        gain_twin = self.fight(twin_deck, [song_bow])["frontload"] - self.fight(twin_deck)["frontload"]
         gain_heavy = self.fight(heavy_deck, [song_bow])["frontload"] - self.fight(heavy_deck)["frontload"]
-        gain_rapid = self.fight(rapid_deck, [song_bow])["frontload"] - self.fight(rapid_deck)["frontload"]
+        gain_heavy_plus = self.fight(heavy_plus_deck, [song_bow])["frontload"] - self.fight(heavy_plus_deck)["frontload"]
         self.assertGreater(gain_one, 0.0)
-        self.assertGreater(gain_heavy, gain_one)
-        self.assertGreater(gain_rapid, gain_heavy)
+        self.assertGreater(gain_twin, gain_one)
+        self.assertGreater(gain_heavy, gain_twin)
+        self.assertGreater(gain_heavy_plus, gain_heavy)
         self.assertGreater(self.fight(one_shot + [nock])["frontload"], self.fight(one_shot)["frontload"])
 
     def test_impaled_payoffs_require_arrow_shots_and_stretch_scales_with_block(self):
@@ -2251,15 +2258,35 @@ class FoolMechanicsTests(unittest.TestCase):
         wah_blast = self.profile("WAH_BLAST")[0]
         strike = self.profile("STRIKE_FOOL")[0]
         self.assertEqual((h_gaps, m_gaps), ((), ()))
-        # Harmonic Shield gains 0 block with no melody tags, positive block with Wah/Cho cards.
-        self.assertEqual(self.fight([strike] * 4 + [harmonic])["defense"], 0.0)
-        self.assertGreater(self.fight([cho_ready, wah_blast, strike, strike, harmonic])["defense"], 0.0)
+        # Harmonic Shield (v0.114.0: base 4 + 4/melody) gains base block with no melody tags, and more with Wah/Cho.
+        base_harmonic = self.fight([strike] * 4 + [harmonic])["defense"]
+        self.assertGreater(base_harmonic, 0.0)
+        self.assertGreater(
+            self.fight([cho_ready, wah_blast, strike, strike, harmonic])["defense"],
+            base_harmonic + self.fight([cho_ready, wah_blast, strike, strike, strike])["defense"],
+        )
+        # Isolate the melody tags so the control has the same attacks and energy demand.
+        symphony, ws_gaps = self.profile("WAH_SYMPHONY")
+        self.assertEqual(ws_gaps, ())
+        symphony_deck = [strike] * 3 + [symphony]
+        no_melody = replace(cho_ready, tags=frozenset())
+        wah_only = replace(cho_ready, tags=frozenset({"Wah"}))
+        base_damage = self.fight(symphony_deck + [no_melody])["frontload"]
+        cho_damage = self.fight(symphony_deck + [cho_ready])["frontload"]
+        self.assertGreater(cho_damage, base_damage)
+        self.assertAlmostEqual(self.fight(symphony_deck + [wah_only])["frontload"], base_damage)
+        for tags in ({"Ki"}, {"Cho", "Ki"}):
+            with self.subTest(tags=tags):
+                tagged = replace(cho_ready, tags=frozenset(tags))
+                self.assertAlmostEqual(self.fight(symphony_deck + [tagged])["frontload"], cho_damage)
         # Motif draws extra cards beyond hand_size=5 in a >5-card deck only when Wah/Cho/Ki cards are played.
         self.assertEqual(self.fight([strike] * 9 + [motif])["cycle"], 0.0)
         self.assertGreater(self.fight([cho_ready, wah_blast] + [strike] * 7 + [motif])["cycle"], 0.0)
-        # Unmodeled Fool dynamic effects still disclose explicit gaps and do not fabricate value.
-        self.assertTrue(self.profile("TRICK_SHOT")[1])
-        self.assertTrue(self.profile("FLORESCENCE")[1])
+        # Reworked Trick Shot and Florescence now resolve cleanly; unmodeled Fool effects stay explicit gaps.
+        self.assertEqual(self.profile("TRICK_SHOT")[1], ())
+        self.assertEqual(self.profile("FLORESCENCE")[1], ())
+        self.assertTrue(self.profile("OPTIMISM")[1])
+        self.assertTrue(self.profile("SHOW_OFF")[1])
 
     def test_fool_end_to_end_card_reward_policy_scores_and_allows_skip(self):
         view = copy.deepcopy(load_golden_set()[0]["scoring_view"])

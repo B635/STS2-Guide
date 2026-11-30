@@ -370,7 +370,6 @@ internal static class EventDecisionObserver
         {
             label = optionId;
         }
-        var effect = VerifiedEventEffectReader.Read(model, option);
         // The relic the option gives (EventOption.Relic, verified in the
         // 0.111.0 assembly); its effects come from the reviewed facts.
         var relicId = option.Relic is null
@@ -378,6 +377,7 @@ internal static class EventDecisionObserver
             : StableIds.FromType(option.Relic.GetType(), "Relic", "Model");
         if (isAncient)
         {
+            var effect = VerifiedEventEffectReader.Read(model, option);
             return new DecisionCandidateEnvelope
             {
                 CandidateId = candidateId,
@@ -398,6 +398,7 @@ internal static class EventDecisionObserver
                 },
             };
         }
+        var bundle = VerifiedEventEffectReader.ReadBundle(model, option);
         return new DecisionCandidateEnvelope
         {
             CandidateId = candidateId,
@@ -408,13 +409,14 @@ internal static class EventDecisionObserver
             UnavailableReason = option.IsLocked
                 ? "locked"
                 : null,
-            Costs = [],
+            Costs = [.. bundle.Costs],
             Payload = new CandidatePayload
             {
                 EventId = eventId,
                 PageId = pageId,
                 OptionId = optionId,
-                Effects = [effect],
+                Effects = [.. bundle.Effects],
+                DeckEditTargets = bundle.DeckEditTargets,
             },
         };
     }

@@ -33,6 +33,7 @@ analysis = Analysis(
             "data",
         ),
         (str(root / "data" / "combat_calibration.json"), "data"),
+        (str(root / "data" / "assembly" / "potion_facts.json"), "data/assembly"),
         (str(root / "protocol" / "state-event.schema.json"), "protocol"),
         (str(root / "protocol" / "state-event.example.json"), "protocol"),
         (str(root / "protocol" / "advice-event.schema.json"), "protocol"),

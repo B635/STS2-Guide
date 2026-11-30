@@ -133,15 +133,32 @@ class MerchantPolicyTests(unittest.TestCase):
                 result = self.recommend([DecisionCandidate.create("a", payload, label="a")])
                 self.assertIsNone(self.row(result, "a").score)
 
-    def test_a_potion_is_shown_unscored_and_does_not_block_the_shop(self):
+    def test_a_modeled_potion_is_scored_and_ranked_with_other_offers(self):
         result = self.recommend([
-            _candidate("potion", "potion", entity_id="FIRE_POTION", price=50),
+            _candidate("cheap_potion", "potion", entity_id="FIRE_POTION", price=50),
+            _candidate("dear_potion", "potion", entity_id="FIRE_POTION", price=100),
+            _candidate("card", "card", entity_id="SHRUG_IT_OFF", price=50),
+            _candidate("leave", "leave"),
+        ])
+        cheap = self.row(result, "cheap_potion")
+        dear = self.row(result, "dear_potion")
+        self.assertIsNotNone(cheap.score)
+        self.assertIsNotNone(cheap.rank)
+        self.assertGreater(cheap.score, dear.score)
+        codes = [f["code"] for f in cheap.factors]
+        self.assertIn("merchant:potion", codes)
+        self.assertIn("merchant:price", codes)
+        self.assertNotIn("merchant:potion_unmodeled:FIRE_POTION", result.data_gaps)
+
+    def test_an_unmodeled_potion_is_shown_unscored_and_does_not_block_the_shop(self):
+        result = self.recommend([
+            _candidate("potion", "potion", entity_id="UNKNOWN_MYSTERY_POTION", price=50),
             _candidate("card", "card", entity_id="SHRUG_IT_OFF", price=50),
             _candidate("leave", "leave"),
         ])
         self.assertIsNone(self.row(result, "potion").score)
         self.assertIsNone(self.row(result, "potion").rank)
-        self.assertIn("merchant:potion_unmodeled:FIRE_POTION", result.data_gaps)
+        self.assertIn("merchant:potion_unmodeled:UNKNOWN_MYSTERY_POTION", result.data_gaps)
         self.assertNotEqual(result.recommended_candidate_id, "potion")
         self.assertIsNotNone(result.recommended_candidate_id)
 

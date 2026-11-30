@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from advisor.event_policy import EventPolicy
 from storage.release_database import (
     GUIDE_PARAMETER_KEYS,
     PROHIBITED_HISTORY_TABLES,
@@ -76,7 +77,31 @@ class ReleaseDatabaseTests(unittest.TestCase):
                             "name": "Secret event",
                             "description": "SECRET_EVENT_DIALOGUE",
                             "embed_text": "SECRET_EVENT_VECTOR_TEXT",
-                            "pages": [],
+                            "preconditions": ["SECRET_EVENT_PRECONDITION"],
+                            "pages": [
+                                {
+                                    "id": "INITIAL",
+                                    "description": "SECRET_PAGE_DIALOGUE",
+                                    "options": [
+                                        {
+                                            "id": "ACCEPT",
+                                            "title": "SECRET_OPTION_TITLE",
+                                            "description": "SECRET_OPTION_PROSE",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "id": "ALL",
+                                    "description": "SECRET_ALL_PAGE_DIALOGUE",
+                                    "options": [
+                                        {
+                                            "id": "LEAVE",
+                                            "title": "SECRET_LEAVE_TITLE",
+                                            "description": "SECRET_LEAVE_PROSE",
+                                        }
+                                    ],
+                                },
+                            ],
                         }
                     ],
                     "acts": [],
@@ -206,6 +231,49 @@ class ReleaseDatabaseTests(unittest.TestCase):
             51,
         )
 
+        event = repository.event_tree("SECRET_EVENT")
+        self.assertIsNotNone(event)
+        self.assertEqual(event["id"], "SECRET_EVENT")
+        self.assertEqual(event["name"], "Secret event")
+        self.assertNotIn("description", event)
+        self.assertNotIn("embed_text", event)
+        self.assertNotIn("preconditions", event)
+        self.assertEqual(
+            event["pages"],
+            [
+                {"id": "INITIAL", "options": [{"id": "ACCEPT"}]},
+                {"id": "ALL", "options": [{"id": "LEAVE"}]},
+            ],
+        )
+        pages_by_id = {page["id"]: page for page in event["_pages"]}
+        self.assertIn("INITIAL", pages_by_id)
+        self.assertIn("ALL", pages_by_id)
+        self.assertEqual(pages_by_id["INITIAL"]["description"], "")
+        self.assertEqual(
+            pages_by_id["INITIAL"]["options"],
+            [{"id": "ACCEPT", "title": "", "description": ""}],
+        )
+        self.assertEqual(pages_by_id["ALL"]["description"], "")
+        self.assertEqual(
+            pages_by_id["ALL"]["options"],
+            [{"id": "LEAVE", "title": "", "description": ""}],
+        )
+        event_policy = EventPolicy(repository)
+        self.assertTrue(
+            event_policy._known_option(
+                "SECRET_EVENT",
+                "INITIAL",
+                "SECRET_EVENT.pages.INITIAL.options.ACCEPT",
+            )
+        )
+        self.assertTrue(
+            event_policy._known_option(
+                "SECRET_EVENT",
+                "INITIAL",
+                "SECRET_EVENT.pages.ALL.options.LEAVE",
+            )
+        )
+
         with sqlite3.connect(str(self.template)) as connection:
             entity_types = {
                 row[0]
@@ -214,10 +282,18 @@ class ReleaseDatabaseTests(unittest.TestCase):
                 )
             }
             self.assertTrue(entity_types <= PUBLIC_CATALOG_TYPES)
+            self.assertIn("events", entity_types)
             self.assertEqual(
                 connection.execute(
                     "SELECT COUNT(*) FROM catalog_entities "
-                    "WHERE entity_type IN ('events', 'powers')"
+                    "WHERE entity_type = 'events'"
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM catalog_entities "
+                    "WHERE entity_type = 'powers'"
                 ).fetchone()[0],
                 0,
             )
@@ -246,6 +322,13 @@ class ReleaseDatabaseTests(unittest.TestCase):
             "SECRET_SEMANTIC_TEXT",
             "SECRET_EVENT_DIALOGUE",
             "SECRET_EVENT_VECTOR_TEXT",
+            "SECRET_EVENT_PRECONDITION",
+            "SECRET_PAGE_DIALOGUE",
+            "SECRET_OPTION_TITLE",
+            "SECRET_OPTION_PROSE",
+            "SECRET_ALL_PAGE_DIALOGUE",
+            "SECRET_LEAVE_TITLE",
+            "SECRET_LEAVE_PROSE",
             "SECRET_POWER_PROSE",
             "SECRET_POWER_VECTOR_TEXT",
         ):

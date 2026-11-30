@@ -42,7 +42,7 @@ RELEASE_IDENTITY_KEYS = (
     "guide_parameters_sha256",
     "release_catalog_profile",
 )
-RELEASE_CATALOG_PROFILE = "public-beta-card-route-v1"
+RELEASE_CATALOG_PROFILE = "public-beta-all-decisions-v1"
 PUBLIC_CATALOG_TYPES = frozenset(
     {
         "characters",
@@ -51,6 +51,7 @@ PUBLIC_CATALOG_TYPES = frozenset(
         "potions",
         "monsters",
         "encounters",
+        "events",
         "acts",
     }
 )
@@ -94,6 +95,7 @@ _PUBLIC_PAYLOAD_FIELDS = {
         "is_weak",
         "tags",
     ),
+    "events": ("id", "name"),
     "acts": ("id", "name", "index", "num_rooms"),
 }
 PROHIBITED_HISTORY_TABLES = (
@@ -384,11 +386,23 @@ def _minimal_payload(entity_type: str, item: Mapping[str, object]) -> dict:
             flags=re.IGNORECASE,
         ):
             payload["requires_osty_current_hp"] = True
+    elif entity_type == "events":
+        sanitized_pages = []
+        for page in item.get("pages") or []:
+            if not isinstance(page, Mapping) or page.get("id") is None:
+                continue
+            options = [
+                {"id": option["id"]}
+                for option in (page.get("options") or [])
+                if isinstance(option, Mapping) and option.get("id") is not None
+            ]
+            sanitized_pages.append({"id": page["id"], "options": options})
+        payload["pages"] = sanitized_pages
     return payload
 
 
 def _minimize_release_catalog(connection: sqlite3.Connection) -> None:
-    """Keep only structured facts used by enabled Card + Route policies."""
+    """Keep only structured facts used by enabled release policies."""
 
     connection.execute("PRAGMA foreign_keys = ON")
     placeholders = ", ".join("?" for _ in PUBLIC_CATALOG_TYPES)
@@ -412,6 +426,9 @@ def _minimize_release_catalog(connection: sqlite3.Connection) -> None:
     connection.execute("UPDATE monster_moves SET name = '', powers_json = '[]'")
     connection.execute("UPDATE monsters SET attack_pattern_json = '{}'")
     connection.execute("UPDATE encounter_monsters SET monster_name = ''")
+    connection.execute("UPDATE events SET preconditions_json = 'null'")
+    connection.execute("UPDATE event_pages SET description = ''")
+    connection.execute("UPDATE event_options SET title = '', description = ''")
 
     rows = connection.execute(
         "SELECT entity_key, entity_type, payload_json FROM catalog_entities"

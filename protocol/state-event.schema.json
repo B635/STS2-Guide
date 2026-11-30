@@ -1546,6 +1546,162 @@
                     ]
                   }
                 }
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "event_option"
+                  },
+                  "payload": {
+                    "properties": {
+                      "deck_edit_targets": {
+                        "properties": {
+                          "operation": {
+                            "const": "upgrade"
+                          }
+                        }
+                      },
+                      "effects": {
+                        "contains": {
+                          "properties": {
+                            "kind": {
+                              "const": "upgrade_card"
+                            },
+                            "target_mode": {
+                              "const": "choose"
+                            },
+                            "certainty": {
+                              "const": "exact"
+                            },
+                            "amount": {
+                              "enum": [null, 1]
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "target_mode",
+                            "certainty"
+                          ]
+                        },
+                        "maxContains": 1,
+                        "items": {
+                          "if": {
+                            "properties": {
+                              "target_mode": {
+                                "const": "choose"
+                              }
+                            },
+                            "required": [
+                              "target_mode"
+                            ]
+                          },
+                          "then": {
+                            "properties": {
+                              "kind": {
+                                "const": "upgrade_card"
+                              },
+                              "target_mode": {
+                                "const": "choose"
+                              },
+                              "certainty": {
+                                "const": "exact"
+                              },
+                              "amount": {
+                                "enum": [null, 1]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "target_mode",
+                              "certainty"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "effects"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "event_option"
+                  },
+                  "payload": {
+                    "properties": {
+                      "deck_edit_targets": {
+                        "properties": {
+                          "operation": {
+                            "const": "remove"
+                          }
+                        }
+                      },
+                      "effects": {
+                        "contains": {
+                          "properties": {
+                            "kind": {
+                              "const": "remove_card"
+                            },
+                            "target_mode": {
+                              "const": "choose"
+                            },
+                            "certainty": {
+                              "const": "exact"
+                            },
+                            "amount": {
+                              "enum": [null, 1]
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "target_mode",
+                            "certainty"
+                          ]
+                        },
+                        "maxContains": 1,
+                        "items": {
+                          "if": {
+                            "properties": {
+                              "target_mode": {
+                                "const": "choose"
+                              }
+                            },
+                            "required": [
+                              "target_mode"
+                            ]
+                          },
+                          "then": {
+                            "properties": {
+                              "kind": {
+                                "const": "remove_card"
+                              },
+                              "target_mode": {
+                                "const": "choose"
+                              },
+                              "certainty": {
+                                "const": "exact"
+                              },
+                              "amount": {
+                                "enum": [null, 1]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "target_mode",
+                              "certainty"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "effects"
+                    ]
+                  }
+                }
               }
             ]
           }

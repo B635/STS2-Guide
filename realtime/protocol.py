@@ -649,6 +649,7 @@ class DecisionCandidateEnvelope(BaseModel):
                 "option_id",
                 "replacement_supported",
                 "effects",
+                "deck_edit_targets",
             },
         }
         unexpected = meaningful - allowed[self.kind]
@@ -671,6 +672,21 @@ class DecisionCandidateEnvelope(BaseModel):
                     for effect in choices
                 ):
                     raise ValueError("rest deck targets require one exact choose upgrade")
+            elif self.kind == CandidateKind.EVENT_OPTION:
+                choices = [effect for effect in self.payload.effects
+                           if effect.target_mode == "choose"]
+                expected_kind = {
+                    "upgrade": "upgrade_card",
+                    "remove": "remove_card",
+                }.get(targets.operation)
+                if expected_kind is None or len(choices) != 1 or any(
+                    effect.kind != expected_kind or effect.certainty != "exact"
+                    or effect.amount not in (None, 1)
+                    for effect in choices
+                ):
+                    raise ValueError(
+                        "event deck targets require one matching exact choose upgrade/remove"
+                    )
         if self.kind == CandidateKind.MERCHANT_OFFER:
             if self.payload.upgrades is not None and self.payload.offer_kind != "card":
                 raise ValueError("merchant upgrades require a card offer")

@@ -1,17 +1,17 @@
 {
   "manifest_version": 2,
-  "release_fingerprint": "a3c6d6b958dfb11663b77c12720e19011434483b98c1e3db97d8d6a9f4b49950",
+  "release_fingerprint": "1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978",
   "status": "enabled",
   "guide": {
-    "version": "0.3.16-alpha.0"
+    "version": "0.3.17-alpha.0"
   },
   "game": {
-    "version": "0.113.1",
-    "sts2_dll_sha256": "62ecbe91093e1fa862de4329aac865209dcb297804caf0f0520d92d8c0b4a9c3"
+    "version": "0.114.0",
+    "sts2_dll_sha256": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d"
   },
   "mod": {
     "id": "STS2GuideReadOnlyExporter",
-    "version": "0.3.16",
+    "version": "0.3.17",
     "producer": "sts2-guide-readonly-mod"
   },
   "protocol": {
@@ -21,8 +21,8 @@
   },
   "sqlite": {
     "schema_version": 9,
-    "snapshot_id": "knowledge-80b9f721c0b31be9-facts-3eb89ae0ed4b1db4-params-04c428da318425c3",
-    "knowledge_sha256": "80b9f721c0b31be9bd4b9537fb1140c3984d17038761f20c2f2d8bbb39d9f99a",
+    "snapshot_id": "knowledge-85ffa4aa4754b20d-facts-79d3e0bc1a9272e9-params-04c428da318425c3",
+    "knowledge_sha256": "85ffa4aa4754b20db3fd117bfc63727313063bbe3817c89bf8fe11151f827ff3",
     "community_scores_sha256": "37d7975a8a85cf00b6b37a28bbac892ab1cf0863cd252f085dff83258e0f524f"
   },
   "policy": {
@@ -38,10 +38,10 @@
   "capabilities": {
     "card_reward": "enabled",
     "route_choice": "enabled",
-    "merchant": "pending_validation",
-    "rest_site": "pending_validation",
-    "neow_choice": "pending_validation",
-    "event_choice": "pending_validation",
-    "deck_edit": "pending_validation"
+    "merchant": "enabled",
+    "rest_site": "enabled",
+    "neow_choice": "enabled",
+    "event_choice": "enabled",
+    "deck_edit": "enabled"
   }
 }

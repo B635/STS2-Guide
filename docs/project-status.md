@@ -1,6 +1,6 @@
 # STS2 Guide 当前实现状态
 
-> 更新时间：2026-11-26
+> 更新时间：2026-11-30
 >
 > 产品依据：[`product-spec.md`](product-spec.md)
 >
@@ -8,15 +8,28 @@
 
 ## 当前结论
 
-**当前开发分支 `feature/v0113`（`0.3.16-alpha.0` / Mod `0.3.16` / 游戏 `0.113.1`），未构建完整安装包与 `.pck`、未安装、未真机、不可标记为已发行。** 任务入口见 [TASK-029](tasks/TASK-029-game-v0113/README.md)。以下旧包记录属于各自版本，不作为新版验收依据。
+**当前候选 `0.3.17-alpha.0` / Mod `0.3.17` / 游戏 `v0.114.0`（`sts2.dll` SHA-256 `ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d`）。** 已生成发行 SQLite 和 Mod DLL。完整安装包、PCK、安装态及 Steam 局内验收仍待完成。
+
+- **全 7 类局内决策开启与版本集成**：`packaging/compatibility.json` 中的 `card_reward`、`route_choice`、`merchant`、`rest_site`、`neow_choice`、`event_choice`、`deck_edit` 均为 `enabled`，供候选安装包的真机验收。已同步 Mod 生产者和六份协议示例，并校验编译 DLL 的内嵌清单与发行 SQLite 元数据。
+- **发行身份**：`snapshot_id` 为 `knowledge-85ffa4aa4754b20d-facts-79d3e0bc1a9272e9-params-04c428da318425c3`，`release_fingerprint` 为 `1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978`。按 `build/release/sts2-guide-template.db` 的元数据重算得到相同结果。
+- **程序集事实**：`v0.114.0` 的 71 条增量事实已逐条独立 IL 复核并合并，52 条同意、19 条修正。用本机 DLL 重新提取验证了类指纹。发行库中无失效事实，保留 86 条历史待审能力。
+- **发行 SQLite 脱敏事件目录**：`storage/release_database.py` 已将 `"events"` 纳入 `PUBLIC_CATALOG_TYPES` 并将 `RELEASE_CATALOG_PROFILE` 升级为 `public-beta-all-decisions-v1`；事件 payload 仅保留 `"id"`、`"name"` 与脱敏 `"pages"`（每页仅 `"id"` 与 `"options": [{"id": ...}]`），并清空 `events.preconditions_json`、`event_pages.description`、`event_options.title`/`description`。`tests/test_release_database.py` 验证冻结模板库内 `repository.event_tree(...)` 与 `EventPolicy._known_option(...)` 可正常解析页面/选项 ID，`powers` 为 0，且对话/描述/向量文本 100% 不出现在数据库字节中。
+- **67 种药水 IL 估值与商店接入**：`data/assembly/potion_facts.json` 与 `advisor/potion_value.py` 已实现 `v0.114.0` 67/67 种药水程序集 IL 核实事实与同尺度估值（含 6 维缺口加权与满药水栏机会成本）并接入 `advisor/merchant.py` 排序，冻结打包 `packaging/sts2-guide.spec` 已纳入 `potion_facts.json` 与 `combat_calibration.json`。
+- **37 个确定性问号事件（`v0.114.0` 兼容核验）**：`VerifiedEventEffectReader.cs` 与 `EventDecisionObserver.cs` 支持多效果/代价包及 `event_option` 单选升级/删牌 `deck_edit_targets`（协议 v9 奇偶已同步），覆盖 36 个非古神事件 / 58 个精确核实选项（另含 `NEOW.GOLDEN_PEARL` 兼容，共 37 事件 / 59 选项），其余 142 个非锁定选项严格降级 `Unknown()`（`--`）。已针对本机 `v0.114.0` `sts2.dll` 完成全部 37 个事件类、59 个 `TextKey`、21 个自定义 `DynamicVars` 及 `Trial` 常量 IL 核验，零变更漂移。
+- **本轮自动验证证据**
+  - Mod `0.3.17` 使用本机 `v0.114.0` 程序集编译，`--no-restore -p:GodotExePath=` 返回 **0 警告、0 错误**。
+  - 全量 Python `unittest discover -s tests -v` 运行 943 项，耗时 185.460 秒，942 项通过。唯一错误为 `test_drawer_layout` 无权读取配置中的 Godot Mono 可执行文件（`WinError 5`）。`test_mod_behavior` 调用的 C# 行为测试通过。
+  - 在本次运行的环境中通过 `STS2_TEST_GODOT_PATH` 将 Godot Mono 标记为不可用后，复跑完整发现流程。耗时 180.113 秒，942 项通过，1 项按测试现有分支跳过，无失败或错误。
+- **待验收**：在可访问 Godot Mono 的环境完成抽屉布局测试及安装包构建和审计。候选包安装后，由用户在 Steam 局内验证全部 7 类决策。
+
+### 历史发行与验收记录
+
+**2026-11-26：开发分支 `feature/v0113`（`0.3.16-alpha.0` / Mod `0.3.16` / 游戏 `0.113.1`，[TASK-029](tasks/TASK-029-game-v0113/README.md)）——仅源码与自动验证，未完成安装真机，已被 `0.3.17-alpha.0` / `v0.114.0` 覆盖。**
 
 - 程序集事实（`sts2.dll` `62ecbe91…`）：卡牌 `716/716`、遗物 `315/315`、怪物 `117/117`、遭遇 `89 converted + 1 unknowable`、附魔 `22/22`、充能球 `5/5` 全部有效且 0 stale；能力 `218/304 converted`（40 条 v0.113.1 新增/愚者能力与 17 件新遗物、2 个新宠物怪物共 59 条已审并入，其余 86 条能力为历史未审积压）。
 - 评分与引擎覆盖（临时发行 SQLite + `scripts/report_engine_coverage.py`）：全量完整计分 `703/1271 (55%)`，其中 `FOOL 54/90 (60%)`（与 `SILENT 55/91 = 60%` 持平，高于 `NECROBINDER 51%` 与 `REGENT 55%`）、`RELIC 223/315 (71%)`、`POWER 78/218 (36%)`。愚者已共用评分内核接入箭槽守恒、扎穿、瞄准、拉伸、旋律与歌弓；并已完成 Wave 1A 能量与费用边界修复（单回合峰值额外能量 `max_turn_extra` 与负能量赤字 `max_turn_loss`、8 类 `cost_rule` 离散状态消除 Jensen 断崖、死卡尺寸无关 `brick_demand` 防止 0 费稀释虚增 `energy`、`X=0` 禁免费触发与 `energy_spent` 补计）。
 - 标准答案集（当前版本 79 题，临时发行 SQLite）：`33/79 (41.77%)`，`obvious_errors_first = 0`（无回退）。
-- 工程与自动验证：针对本机 `0.113.1` 程序集的 Mod C# DLL 编译 0 错误 0 警告、`GuideBehaviorTests` 通过；兼容清单已同步至 `0.3.16-alpha.0` / `0.113.1`（发行指纹 `a3c6d6b958dfb116…`），扩展能力（商店/篝火/祝福/事件/删牌）保持 `pending_validation`。Wave 1A 变更后核心与策略回归 `test_deck_fitness` / `test_golden_set` / `test_campfire_decision` / `test_merchant_decision` / `test_character_mechanics` **235 项 OK**、`test_neow_decision` / `test_event_decision` / `test_assembly_facts` **28 项 OK**；`0ff01bb` 基线上全量非阻塞 Python 套件 **775/775 OK**（Windows 沙箱内 `TestClient(app)` 测试与 Godot Mono 无头导出阻塞，需在沙箱外执行）。
-- 下一步距离可安装真机验收：完成 `feature/v0113` 其余 Wave 合并后，在沙箱外执行完整 `build_public_beta.ps1`（含 Godot `.pck` 导出、冻结 EXE、安装包与 payload 审计），关闭游戏后安装并完成含愚者第一幕在内的真机回归。
-
-### 历史发行与验收记录
+- 工程与自动验证：针对本机 `0.113.1` 程序集的 Mod C# DLL 编译 0 错误 0 警告、`GuideBehaviorTests` 通过；兼容清单曾同步至 `0.3.16-alpha.0` / `0.113.1`（发行指纹 `a3c6d6b958dfb116…`），扩展能力当时保持 `pending_validation`。Wave 1A 变更后核心与策略回归 `test_deck_fitness` / `test_golden_set` / `test_campfire_decision` / `test_merchant_decision` / `test_character_mechanics` **235 项 OK**、`test_neow_decision` / `test_event_decision` / `test_assembly_facts` **28 项 OK**；`0ff01bb` 基线上全量非阻塞 Python 套件 **775/775 OK**；并完成冻结 EXE 纯 SQLite 赛后复盘兼容修复（71 项相关单测 OK）。
 
 **2026-11-24：`main@87900da`（TASK-028 / TASK-030 / TASK-031）——离线工具与引擎自动验证（未单发安装包）。**
 合入战后复盘与对话教练（`review/` + `coach/` + MCP server，含评测/评分表与 CI）、自动化 IL→事实提取与对抗审计流水线（`fact_pipeline/`，TASK-030 A1），以及 Critic 校准与高费卡（`> base_energy`）初步出牌门槛（TASK-031）。

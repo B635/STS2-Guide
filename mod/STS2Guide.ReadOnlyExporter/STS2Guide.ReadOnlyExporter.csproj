@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>STS2GuideReadOnlyExporter</AssemblyName>
     <RootNamespace>STS2Guide.ReadOnlyExporter</RootNamespace>
-    <Version>0.3.16</Version>
+    <Version>0.3.17</Version>
 
     <STS2GamePath Condition="'$(STS2GamePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2</STS2GamePath>
     <GodotExePath Condition="'$(GodotExePath)' == ''"></GodotExePath>
@@ -54,9 +54,13 @@
     <Exec
       Condition="'$(GodotExePath)' != '' and Exists('$(GodotExePath)')"
       Command="&quot;$(GodotExePath)&quot; --headless --path &quot;$(PackProject)&quot; --export-pack &quot;Windows Desktop&quot; &quot;$(ArtifactsDir)\STS2GuideReadOnlyExporter.pck&quot;" />
+    <Message
+      Condition="'$(GodotExePath)' == ''"
+      Importance="high"
+      Text="DLL and JSON were built. PCK packaging was skipped because GodotExePath is empty." />
     <Warning
-      Condition="'$(GodotExePath)' == '' or !Exists('$(GodotExePath)')"
-      Text="Godot .NET executable not configured; DLL and JSON were built, but PCK packaging was skipped." />
+      Condition="'$(GodotExePath)' != '' and !Exists('$(GodotExePath)')"
+      Text="Godot .NET executable was not found at GodotExePath; PCK packaging was skipped." />
   </Target>
 
   <Target

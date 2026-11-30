@@ -8,8 +8,10 @@ reward) minus the gold it costs, priced with ``resource_exchange``:
 * a relic: ``RelicChoiceValuer`` (pickup changes, combat mechanics, gold / HP);
 * card removal: the best of the cards the game lets the player remove
   (``deck_edit_targets``, verified by the Mod), removed;
-* a potion: no reviewed potion facts yet, so it stays unscored (shown, never
-  ranked) without blocking the other offers.
+* a potion: ``PotionValuer`` (assembly-verified ``data/assembly/potion_facts.json``
+  effects on the same ``DeckFitness`` / ``resource_exchange`` scale, with full-belt
+  opportunity cost; unmodeled or multiplayer-only potions stay unscored without
+  blocking other offers).
 
 Leaving keeps the gold (50). Buying one offer changes the shop's state and the
 Mod sends it again, so the next purchase is scored on the new deck and gold.
@@ -26,6 +28,7 @@ from advisor.deck_fitness import PARAMETERS_KEY as FITNESS_PARAMETERS_KEY
 from advisor.deck_fitness import DeckFitnessPolicy
 from advisor.deck_mechanics import CardProfile, adjust_added_card
 from advisor.decision_core import DecisionRequest, Recommendation
+from advisor.potion_value import PotionValuer
 from advisor.relic_choice import RelicChoiceValuer
 from advisor.resource_exchange import CAMPFIRE_KEY
 from advisor.resource_exchange import PARAMETERS_KEY as EXCHANGE_KEY
@@ -46,11 +49,13 @@ class MerchantPolicy:
         self, repository: RelationalRepository,
         preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES,
         fitness_policy: DeckFitnessPolicy | None = None,
+        potion_valuer: PotionValuer | None = None,
     ):
         self.repository = repository
         self.preferences = preferences
         self.fitness_policy = fitness_policy or DeckFitnessPolicy(repository, preferences)
         self.valuer = RelicChoiceValuer(self.fitness_policy)
+        self.potion_valuer = potion_valuer or PotionValuer(repository, preferences)
 
     def recommend(self, request: DecisionRequest) -> Recommendation:
         if request.decision_type != self.decision_type:
@@ -94,12 +99,14 @@ class MerchantPolicy:
                 offers.append((draft, offer, price, targets))
                 continue
             if offer == "potion":
-                draft.unscored = True
-                draft.gap(f"merchant:potion_unmodeled:{_entity(draft)}", blocking=False)
-                draft.factors.append(factor(
-                    "insufficient_data", 0.0, "药水还没有经程序集核对的效果事实，暂不评分。", "data_completeness",
-                ))
-                continue
+                pid = _entity(draft)
+                if not self.potion_valuer.is_scorable(pid):
+                    draft.unscored = True
+                    draft.gap(f"merchant:potion_unmodeled:{pid}", blocking=False)
+                    draft.factors.append(factor(
+                        "insufficient_data", 0.0, "药水尚无可用程序集效果事实或暂不支持，暂不评分。", "data_completeness",
+                    ))
+                    continue
             offers.append((draft, offer, price, None))
         context, context_gaps = self.fitness_policy.deck_context(request) if offers else (None, ())
         exchange = self.repository.mechanic_constant(EXCHANGE_KEY)
@@ -121,6 +128,34 @@ class MerchantPolicy:
         partly: List[str] = []
         for draft, offer, price, targets in offers:
             candidate = draft.candidate
+            if offer == "potion":
+                potion_val = self.potion_valuer.evaluate(_entity(draft), request, context, exchange, campfire)
+                if potion_val.unmodeled:
+                    draft.unscored = True
+                    for gap in potion_val.non_blocking_gaps:
+                        draft.gap(gap, blocking=False)
+                    draft.factors.append(factor(
+                        "insufficient_data", 0.0, potion_val.note, "data_completeness",
+                    ))
+                    continue
+                if potion_val.points is None:
+                    for gap in potion_val.blocking_gaps or (f"merchant:potion_unscored:{_entity(draft)}",):
+                        draft.gap(gap)
+                    continue
+                draft.factors.append(factor("merchant:potion", potion_val.points, potion_val.note, potion_val.dimension))
+                if held is None:
+                    draft.gap("resource:gold_missing")
+                    continue
+                draft.factors.append(factor(
+                    "merchant:price", gold_points(held, -price, request.world, exchange),
+                    f"花 {price} 金币（现有 {held:g}）：这些金币在之后的商店能买到的价值；金币越多每枚越不值钱",
+                    "resource_efficiency",
+                ))
+                if potion_val.non_blocking_gaps:
+                    partly.append(candidate.candidate_id)
+                    for gap in potion_val.non_blocking_gaps:
+                        draft.gap(gap, blocking=False)
+                continue
             if offer == "card":
                 value, note, gaps = scoring.card(_entity(draft), candidate.payload.get("upgrades"))
             elif offer == "relic":

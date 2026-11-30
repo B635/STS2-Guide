@@ -395,6 +395,81 @@ class ProtocolStrictParityTests(unittest.TestCase):
             "card_reward",
         )
 
+    def test_v9_event_option_deck_edit_targets_parity(self):
+        for operation, kind in (("upgrade", "upgrade_card"), ("remove", "remove_card")):
+            with self.subTest(operation=operation):
+                valid = self._event_choice_payload()
+                valid["candidates"][0]["costs"] = [
+                    {"kind": "hp", "amount": 10, "resource_id": None}
+                ]
+                valid["candidates"][0]["payload"]["effects"] = [
+                    {
+                        "kind": kind,
+                        "amount": 1,
+                        "min_amount": None,
+                        "max_amount": None,
+                        "entity_type": "cards",
+                        "entity_id": None,
+                        "target_mode": "choose",
+                        "certainty": "exact",
+                        "source_code": f"game_api:event_{operation}",
+                        "child_decision_type": None,
+                    },
+                    {
+                        "kind": "hp_delta",
+                        "amount": 9,
+                        "min_amount": None,
+                        "max_amount": None,
+                        "entity_type": None,
+                        "entity_id": None,
+                        "target_mode": "none",
+                        "certainty": "exact",
+                        "source_code": "game_api:event_heal",
+                        "child_decision_type": None,
+                    },
+                ]
+                valid["candidates"][0]["payload"]["deck_edit_targets"] = {
+                    "operation": operation,
+                    "source_code": f"game_api:event_{operation}_targets",
+                    "targets": [
+                        {
+                            "target_id": f"{operation}:0:STRIKE_IRONCLAD:0",
+                            "card": "STRIKE_IRONCLAD",
+                            "upgrades": 0,
+                        }
+                    ],
+                }
+                self.validator.validate(valid)
+                parsed = GameStateEvent.model_validate(valid)
+                self.assertEqual(
+                    parsed.candidates[0].payload.deck_edit_targets.operation,
+                    operation,
+                )
+
+                wrong_op = copy.deepcopy(valid)
+                wrong_op["candidates"][0]["payload"]["deck_edit_targets"]["operation"] = (
+                    "remove" if operation == "upgrade" else "upgrade"
+                )
+                self.assert_schema_and_runtime_reject(wrong_op)
+
+                multi_amount = copy.deepcopy(valid)
+                multi_amount["candidates"][0]["payload"]["effects"][0]["amount"] = 2
+                self.assert_schema_and_runtime_reject(multi_amount)
+
+                unknown_cert = copy.deepcopy(valid)
+                unknown_cert["candidates"][0]["payload"]["effects"][0]["certainty"] = "unknown"
+                self.assert_schema_and_runtime_reject(unknown_cert)
+
+                random_mode = copy.deepcopy(valid)
+                random_mode["candidates"][0]["payload"]["effects"][0]["target_mode"] = "random"
+                self.assert_schema_and_runtime_reject(random_mode)
+
+                two_chooses = copy.deepcopy(valid)
+                two_chooses["candidates"][0]["payload"]["effects"].append(
+                    copy.deepcopy(two_chooses["candidates"][0]["payload"]["effects"][0])
+                )
+                self.assert_schema_and_runtime_reject(two_chooses)
+
     def test_v9_parentless_card_reward_requires_card_source(self):
         valid = copy.deepcopy(self.card_event)
         valid["decision_parent"] = None
