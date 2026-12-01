@@ -14,6 +14,7 @@ from advisor.choice_effects import (
     finalize_recommendation,
 )
 from advisor.deck_fitness import DeckFitnessPolicy
+from advisor.deck_edit_value import DeckUpgradeValuer
 from advisor.decision_core import DecisionRequest, Recommendation
 from advisor.relic_choice import RelicChoiceValuer
 from advisor.resource_budget import (
@@ -36,20 +37,8 @@ class EventPolicy:
                  fitness_policy: DeckFitnessPolicy | None = None):
         self.repository = repository
         self.preferences = preferences
-        self._fitness_policy = fitness_policy
-        self._relic_valuer: RelicChoiceValuer | None = (
-            RelicChoiceValuer(fitness_policy) if fitness_policy is not None else None
-        )
-
-    def _get_relic_valuer(self) -> RelicChoiceValuer:
-        if self._relic_valuer is None:
-            if self._fitness_policy is None:
-                self._fitness_policy = DeckFitnessPolicy(
-                    self.repository,
-                    self.preferences,
-                )
-            self._relic_valuer = RelicChoiceValuer(self._fitness_policy)
-        return self._relic_valuer
+        self._fitness_policy = fitness_policy or DeckFitnessPolicy(repository, preferences)
+        self._relic_valuer = RelicChoiceValuer(self._fitness_policy)
 
     def _evaluate_event_relics(
         self,
@@ -75,7 +64,7 @@ class EventPolicy:
                 relic_ids.append(relic_id)
         if not relic_ids:
             return None
-        return self._get_relic_valuer().evaluate(
+        return self._relic_valuer.evaluate(
             request,
             [(relic_id, {}) for relic_id in relic_ids],
         )
@@ -155,6 +144,7 @@ class EventPolicy:
             request,
             {cid: entry[1] for cid, entry in valid_bundles.items()},
         )
+        upgrades = DeckUpgradeValuer(request, self._fitness_policy)
         for draft, bundle, replacement_supported in valid_bundles.values():
             score_effect_bundle(
                 draft,
@@ -162,6 +152,7 @@ class EventPolicy:
                 bundle,
                 request.world,
                 self.repository,
+                upgrades=upgrades,
                 replacement_supported=replacement_supported,
                 relic_valuation=relic_valuation,
             )

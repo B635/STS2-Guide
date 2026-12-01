@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import math
+import re
+from collections import deque
+from dataclasses import replace
+from functools import partial
 from typing import Any, Mapping
 
 from advisor.choice_effects import (
@@ -10,8 +14,11 @@ from advisor.choice_effects import (
     bundle_with_costs,
     finalize_recommendation,
 )
-from advisor.decision_core import DecisionRequest, Recommendation
+from advisor.decision_core import DecisionRequest, Recommendation, WorldState
+from advisor.deck_edit_value import DeckUpgradeValuer, best_upgrade_opportunity
+from advisor.deck_fitness import DeckFitnessPolicy
 from advisor.resource_budget import (
+    RecoveryValue,
     ResourceBudget,
     build_resource_budget,
     score_effect_bundle,
@@ -22,11 +29,20 @@ from advisor.scoring_preferences import DEFAULT_SCORING_PREFERENCES, ScoringPref
 
 
 CAMPFIRE_ACTION = "campfire_action"
-# Guide-owned rest-or-smith rule (data/guide_mechanics.json). Set by hand from
-# the player's run history; see scripts/analyze_rest_choices.py.
+# Historical 60% rule used by scripts/analyze_rest_choices.py.
 REST_RULE_KEY = "campfire_rest_rule_v1"
 _REST_RULE_VERSION = "campfire-rest-rule-v1"
 _REST_RULE_FIELDS = ("heal_below_hp_ratio", "rule_margin")
+
+_NEUTRAL_HP_TARGET = 0.60
+_HP_POINTS_AT_TARGET = 0.14
+_MIN_HP_RATIO = 0.20
+_RECOVERY_CAP = 22.0
+_THREAT_BONUS = {"ELITE": 0.22, "BOSS": 0.28}
+_THREAT_LABEL = {"ELITE": "精英", "BOSS": "首领"}
+_REST_WEIGHT = {"survival": 1.18, "growth": 0.85}
+_GROWTH_UPGRADE_WEIGHT = 1.18
+_MODE_LABEL = {"survival": "稳健生存", "balanced": "智能均衡", "growth": "激进成长"}
 
 
 def _finite_number(value: Any) -> bool:
@@ -67,7 +83,8 @@ def _rest_shape(bundle: EffectBundle) -> str | None:
         return None
     effect = bundle.effects[0]
     if effect.kind == "hp_delta" and (
-        (effect.amount or 0) > 0 or (effect.min_amount or 0) > 0
+        (effect.amount is not None and effect.amount >= 0)
+        or (effect.min_amount is not None and effect.min_amount >= 0)
     ):
         return "heal"
     if effect.kind == "upgrade_card":
@@ -75,20 +92,105 @@ def _rest_shape(bundle: EffectBundle) -> str | None:
     return None
 
 
+def _campfire_world(world: WorldState) -> WorldState:
+    world_map = world.map
+    if world_map is None:
+        return world
+    nodes = {node.node_id: node for node in world_map.nodes}
+    if len(nodes) != len(world_map.nodes) or any(
+        child in nodes and nodes[child].row <= node.row
+        for node in world_map.nodes
+        for child in node.edges
+    ):
+        return replace(world, map=None)
+    origin_id = world_map.current_node_id or world_map.origin_node_id
+    if origin_id:
+        origin = nodes.get(origin_id)
+        starts = world_map.available_next_node_ids
+        if origin is None or not set(starts) <= set(origin.edges):
+            return replace(world, map=None)
+        if not starts and origin.edges:
+            # The current snapshot can contain children before route choice opens.
+            return replace(world, map=replace(world_map, available_next_node_ids=origin.edges))
+    return world
+
+
+def _route_healing_target(world: WorldState) -> tuple[float, str]:
+    """Use the strongest reachable threat before the next preparation stop."""
+    fallback = (_NEUTRAL_HP_TARGET, "前方地图不可用，按中性压力估值")
+    world_map = world.map
+    if world_map is None or not world_map.available_next_node_ids:
+        return fallback
+    nodes = {node.node_id: node for node in world_map.nodes}
+
+    queue = deque((node_id, 1) for node_id in world_map.available_next_node_ids)
+    visited = set()
+    nearest = {}
+    incomplete = False
+    while queue:
+        node_id, distance = queue.popleft()
+        if node_id in visited:
+            continue
+        visited.add(node_id)
+        node = nodes.get(node_id)
+        if node is None or node.kind.upper() == "UNKNOWN":
+            incomplete = True
+            continue
+        kind = node.kind.upper()
+        if kind in _THREAT_BONUS:
+            nearest.setdefault(kind, distance)
+        if kind in {"CAMPFIRE", "BOSS"}:
+            continue
+        if not node.edges:
+            incomplete = True
+        queue.extend((child, distance + 1) for child in node.edges)
+    if not nearest:
+        return fallback if incomplete else (_NEUTRAL_HP_TARGET, "到下次篝火的可达路段未见精英或首领")
+    act = world.act if world.act in (1, 2, 3) else 1
+    bonus = max(_THREAT_BONUS[kind] / distance for kind, distance in nearest.items())
+    threats = "、".join(
+        f"{distance} 步内的{_THREAT_LABEL[kind]}" for kind, distance in nearest.items()
+    )
+    target = _NEUTRAL_HP_TARGET + bonus * (1.0 + 0.10 * (act - 1))
+    return target, f"第 {act} 幕可达路径上有 {threats}"
+
+
+def _recovery_value(
+    hp: int, max_hp: int, effective: int, *, target: float, route_note: str, mode: str,
+) -> tuple[float, str]:
+    ratio = hp / max_hp
+    urgency = (target / max(_MIN_HP_RATIO, ratio)) ** 2
+    points = min(_RECOVERY_CAP, effective * _HP_POINTS_AT_TARGET * urgency)
+    note = f"当前生命 {ratio:.1%}，有效回血 {effective} 点。{route_note}。"
+    if effective:
+        note += f"回血参考线 {target:.0%}，{_MODE_LABEL[mode]}。"
+    return points * _REST_WEIGHT.get(mode, 1.0), note
+
+
 class CampfirePolicy:
     decision_type = CAMPFIRE_ACTION
 
     def __init__(self, repository: RelationalRepository,
-                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES):
+                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES,
+                 fitness_policy: DeckFitnessPolicy | None = None):
         self.repository = repository
         self.preferences = preferences
+        self.fitness_policy = fitness_policy or DeckFitnessPolicy(repository, preferences)
 
     def recommend(self, request: DecisionRequest) -> Recommendation:
         if request.decision_type != self.decision_type:
             raise ValueError("campfire policy received another decision type")
-        budget = build_resource_budget(request.world)
+        world = _campfire_world(request.world)
+        budget = build_resource_budget(world)
+        mode = world.route_mode if world.route_mode in _MODE_LABEL else "balanced"
+        target, route_note = _route_healing_target(world)
+        recovery_value = partial(_recovery_value, target=target, route_note=route_note, mode=mode)
+        if world is not request.world:
+            request = replace(request, world=world)
+        upgrades = DeckUpgradeValuer(request, self.fitness_policy)
         drafts = []
         shapes: dict[str, list[AssessmentDraft]] = {"heal": [], "smith": []}
+        ineffective_ids = set()
         for candidate in request.candidates:
             draft = AssessmentDraft(candidate, preferences=self.preferences)
             drafts.append(draft)
@@ -115,100 +217,117 @@ class CampfirePolicy:
                 continue
             shape = self._score_effect_action(
                 draft,
-                request,
                 budget,
+                upgrades,
+                recovery_value,
+                mode,
             )
             if shape is not None:
                 shapes[shape].append(draft)
-        if shapes["heal"] and shapes["smith"]:
-            self._apply_rest_rule(shapes["heal"], shapes["smith"], budget)
-        return finalize_recommendation(
+                if draft.score is not None and draft.score <= draft.base_score:
+                    ineffective_ids.add(candidate.candidate_id)
+        self._explain_comparison(shapes["heal"], shapes["smith"])
+        result = finalize_recommendation(
             request,
             drafts,
             policy_version=CAMPFIRE_POLICY_VERSION,
         )
+        if result.recommended_candidate_id in ineffective_ids:
+            return replace(result, recommended_candidate_id=None, status="uncertain", confidence="low")
+        return result
 
     def _score_effect_action(
         self,
         draft: AssessmentDraft,
-        request: DecisionRequest,
-        budget,
+        budget: ResourceBudget,
+        upgrades: DeckUpgradeValuer,
+        recovery_value: RecoveryValue,
+        mode: str,
     ) -> str | None:
         try:
             bundle = bundle_with_costs(draft.candidate.payload)
         except ValueError as exc:
             draft.gap(f"campfire:effects_invalid:{_gap_token(exc)}")
             return None
+        shape = _rest_shape(bundle)
+        if shape is not None and not budget.health.known:
+            draft.gap("campfire_rule:hp_missing")
+            if shape == "smith":
+                return shape
         score_effect_bundle(
             draft,
             budget,
             bundle,
-            request.world,
+            upgrades.request.world,
             self.repository,
+            upgrades=upgrades,
+            recovery_value=recovery_value,
             replacement_supported=(
                 draft.candidate.payload.get("replacement_supported") is True
             ),
         )
-        return _rest_shape(bundle)
-
-    def _apply_rest_rule(
-        self,
-        heals: list[AssessmentDraft],
-        smiths: list[AssessmentDraft],
-        budget: ResourceBudget,
-    ) -> None:
-        """Order rest against smith by the HP rule; other candidates keep
-        their effect scores."""
-        pair = (*heals, *smiths)
-        params = self.repository.mechanic_constant(REST_RULE_KEY)
-        gaps = list(rest_rule_parameter_gaps(params))
-        if not budget.health.known:
-            gaps.append("campfire_rule:hp_missing")
-        if len(heals) > 1 or len(smiths) > 1:
-            gaps.append("campfire_rule:multiple_rest_or_smith_actions")
-        for draft in pair:
-            for gap in gaps:
-                draft.gap(gap)
-        if gaps or any(
-            draft.blocking_unknown or draft.safety_violation for draft in pair
-        ):
-            return
-        heal, smith = heals[0], smiths[0]
-        hp = int(budget.health.hp or 0)
-        max_hp = int(budget.health.max_hp or 1)
-        percent = hp * 100 // max_hp
-        threshold = round(float(params["heal_below_hp_ratio"]) * 100)
-        if rest_rule_prefers_heal(hp, max_hp, params):
-            favored, other = heal, smith
-            favored_text = f"生命 {percent}%，低于 {threshold}%：休息更稳。"
-            other_text = f"生命 {percent}%，低于 {threshold}%：先休息，锻造留到生命充足时。"
-        else:
-            favored, other = smith, heal
-            if not any(
-                item["code"] == "deck_upgrade_opportunity" and item["delta"] > 0
-                for item in smith.factors
-            ):
-                partial = any(g.startswith("deck_edit:upgrade_delta_partial:") for g in smith.data_gaps)
-                smith.add(
-                    "campfire_rest_rule_not_applied",
-                    0.0,
-                    f"生命 {percent}%，不低于 {threshold}%，但"
-                    + ("可估值的升级都不能变强" if partial else "没有能变强的升级")
-                    + "：按效果比较。",
-                    "resource_efficiency",
+        upgrade_factors = [
+            item for item in draft.factors if item["code"] == "deck_upgrade_opportunity"
+        ]
+        if shape == "smith" and upgrade_factors:
+            self._describe_upgrade(draft, bundle, upgrades, upgrade_factors[0])
+        if mode == "growth":
+            delta = sum(max(0.0, item["delta"]) for item in upgrade_factors)
+            if delta:
+                draft.add(
+                    "campfire_growth_preference", delta * (_GROWTH_UPGRADE_WEIGHT - 1.0),
+                    "激进成长偏好提高已有的正升级收益。", "resource_efficiency",
                 )
-                return
-            favored_text = f"生命 {percent}%，不低于 {threshold}%：锻造更划算。"
-            other_text = f"生命 {percent}%，不低于 {threshold}%：休息收益有限。"
-        # The rule decides the order: lift the favoured action just enough to
-        # lead by the margin (an unweighted dimension, so preferences that
-        # already weighted the effect factors cannot undo it).
-        lead = max(
-            0.0,
-            float(other.score) - float(favored.score) + float(params["rule_margin"]),
+        return shape
+
+    @staticmethod
+    def _describe_upgrade(
+        draft: AssessmentDraft, bundle: EffectBundle, upgrades: DeckUpgradeValuer,
+        item: dict[str, Any],
+    ) -> None:
+        effect = bundle.effects[0]
+        opportunity = (
+            best_upgrade_opportunity(
+                upgrades.request.world, draft.candidate.payload.get("deck_edit_targets"), upgrades,
+            )
+            if effect.target_mode == "choose"
+            else upgrades.value(effect.entity_id, draft.candidate.payload.get("upgrades", 0))
         )
-        favored.add("campfire_rest_rule", lead, favored_text, "resource_efficiency")
-        other.add("campfire_rest_rule", 0.0, other_text, "resource_efficiency")
+        name = upgrades.policy._card_name(opportunity.target_id)
+        if not re.search(r"[\u3400-\u9fff]", name):
+            item["message"] = item["message"].replace(name, "一张牌（中文名缺失）")
+        if item["delta"] <= 0:
+            item["message"] += "可估值的升级暂无正收益。"
+        elif not opportunity.contextual:
+            item["message"] += "升级收益来自已知静态效果。"
+
+    @staticmethod
+    def _explain_comparison(heals: list[AssessmentDraft], smiths: list[AssessmentDraft]) -> None:
+        if not heals or not smiths:
+            return
+        scored_heals = [draft for draft in heals if draft.score is not None]
+        scored_smiths = [draft for draft in smiths if draft.score is not None]
+        if not scored_heals or not scored_smiths:
+            for draft in (*heals, *smiths):
+                draft.add(
+                    "campfire_tradeoff", 0.0, "资料不足，暂无法比较休息和锻造。", "resource_efficiency",
+                )
+            return
+        heal = max(scored_heals, key=lambda draft: draft.score)
+        smith = max(scored_smiths, key=lambda draft: draft.score)
+        heal_note = next(item["message"] for item in heal.factors if item["code"] == "hp_recovery")
+        upgrade_note = next(item["message"] for item in smith.factors if item["code"] == "deck_upgrade_opportunity")
+        for draft in (*scored_heals, *scored_smiths):
+            rest_score = draft.score if draft in scored_heals else heal.score
+            smith_score = draft.score if draft in scored_smiths else smith.score
+            if rest_score > smith_score:
+                outcome = "本次回血收益更高，休息更稳。"
+            elif smith_score > rest_score:
+                outcome = "本次升级收益更高，锻造更划算。"
+            else:
+                outcome = "休息与锻造的收益相同。"
+            counterpart = upgrade_note if draft in scored_heals else heal_note
+            draft.add("campfire_tradeoff", 0.0, counterpart + outcome, "resource_efficiency")
 
 
 def _gap_token(error: Exception) -> str:

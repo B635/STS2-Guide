@@ -21,6 +21,7 @@ public partial class Main : Control
             await CheckLayout(12, false, 300);
             await CheckReasonsAndNames();
             await CheckExpandedScrollingAndNarrowRoute();
+            await CheckCompactExpandToggleAndReset();
             GD.Print("DRAWER_LAYOUT_PASS");
             GetTree().Quit();
         }
@@ -190,6 +191,41 @@ public partial class Main : Control
         var nextPanel = GetChildren().OfType<PanelContainer>().Single();
         ((Button)nextPanel.FindChild("STS2GuideRouteMode_growth", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
         Require(modeChanges == 1, "Current route mode control stopped working");
+        ContextDrawer.Hide(next);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private async Task CheckCompactExpandToggleAndReset()
+    {
+        GetWindow().Size = new Vector2I(1280, 720);
+        var all = Enumerable.Range(0, 8)
+            .Select(i => new ContextDrawerRow($"候选 {i}", 70 - i, i == 0))
+            .ToList();
+        var compact = all.Take(5).ToList();
+        var handle = ContextDrawer.Show(this, null, "商店建议", compact.Select(r => r.Caption).ToList());
+        ContextDrawer.Render(handle, all, AdviceAvailability.Ready, compact);
+        await Settle(handle);
+
+        var panel = GetNode<PanelContainer>("STS2GuideContextDrawer");
+        var expandButton = (Button)panel.FindChild("STS2GuideExpandRowsButton", true, false);
+        var scroll = (ScrollContainer)panel.FindChild("STS2GuideContextDrawerScroll", true, false);
+        var rows = scroll.GetChild<VBoxContainer>(0);
+        Require(expandButton.Visible && expandButton.Text == "展开其余 3 项 ▾",
+            $"Compact toggle button mismatch: visible={expandButton.Visible}, text={expandButton.Text}");
+        Require(rows.GetChildCount() == 5, $"Expected 5 visible rows when collapsed, got {rows.GetChildCount()}");
+
+        expandButton.EmitSignal(BaseButton.SignalName.Pressed);
+        await Settle(handle);
+        Require(expandButton.Text == "收起 ▴" && rows.GetChildCount() == 8,
+            $"Expanded state mismatch: text={expandButton.Text}, count={rows.GetChildCount()}");
+
+        var next = ContextDrawer.Show(this, null, "新决策", compact.Select(r => r.Caption).ToList());
+        ContextDrawer.Render(next, all, AdviceAvailability.Ready, compact);
+        await Settle(next);
+        var nextPanel = GetChildren().OfType<PanelContainer>().Single();
+        var nextButton = (Button)nextPanel.FindChild("STS2GuideExpandRowsButton", true, false);
+        Require(nextButton.Visible && nextButton.Text == "展开其余 3 项 ▾",
+            "New decision must reset drawer to collapsed state.");
         ContextDrawer.Hide(next);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }

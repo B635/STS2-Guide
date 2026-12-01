@@ -87,18 +87,17 @@ class RealtimeEventProcessor:
             if compatibility_manifest is not None
             else None
         )
-        # One deck-fitness kernel for card rewards, relic choices and the
-        # shop: its caches and warm-up serve all three.
+        # Share the deck-fitness kernel and warmed fact caches across policies.
         fitness = DeckFitnessPolicy(repository, preferences)
         self.policies = policies or PolicyRegistry(
             [
                 GuardedCardRewardPolicy(fitness),
                 RoutePolicy(repository),
                 MerchantPolicy(repository, preferences=preferences, fitness_policy=fitness),
-                CampfirePolicy(repository, preferences=preferences),
+                CampfirePolicy(repository, preferences=preferences, fitness_policy=fitness),
                 NeowPolicy(repository, preferences=preferences, fitness_policy=fitness),
-                EventPolicy(repository, preferences=preferences),
-                DeckEditPolicy(repository, preferences=preferences),
+                EventPolicy(repository, preferences=preferences, fitness_policy=fitness),
+                DeckEditPolicy(repository, preferences=preferences, fitness_policy=fitness),
             ]
         )
         self.lifecycle = lifecycle or DecisionLifecycleManager()

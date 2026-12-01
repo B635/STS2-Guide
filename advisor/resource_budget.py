@@ -4,11 +4,17 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 import math
-from typing import Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
 from advisor.choice_effects import AssessmentDraft, ChoiceEffect, EffectBundle
 from advisor.decision_core import WorldState
 from storage.relational import RelationalRepository
+
+if TYPE_CHECKING:
+    from advisor.deck_edit_value import DeckUpgradeValuer
+
+
+RecoveryValue = Callable[[int, int, int], tuple[float, str]]
 
 
 @dataclass(frozen=True)
@@ -245,6 +251,7 @@ def score_resource_effects(
     bundle: EffectBundle,
     *,
     replacement_supported: bool = False,
+    recovery_value: RecoveryValue | None = None,
 ) -> None:
     effects = _combined_resource_effects(draft, bundle)
     adds = [effect for effect in effects
@@ -273,7 +280,10 @@ def score_resource_effects(
             max_hp = int(budget.health.max_hp or 0)
             after = max(0, min(max_hp, hp + int(amount)))
             effective = after - hp
-            if effective > 0:
+            if amount >= 0 and recovery_value is not None:
+                delta, message = recovery_value(hp, max_hp, effective)
+                draft.add("hp_recovery", delta, message, "survival")
+            elif effective > 0:
                 urgency = 1.0 + budget.health.pressure
                 draft.add(
                     "hp_recovery",
@@ -541,7 +551,9 @@ def score_effect_bundle(
     world: WorldState,
     repository: RelationalRepository,
     *,
+    upgrades: DeckUpgradeValuer,
     replacement_supported: bool = False,
+    recovery_value: RecoveryValue | None = None,
     relic_valuation: tuple[float | None, Mapping[str, Any], tuple[str, ...]] | None = None,
 ) -> None:
     """Score an allowlisted effect bundle without interpreting any text."""
@@ -550,6 +562,7 @@ def score_effect_bundle(
         budget,
         bundle,
         replacement_supported=replacement_supported,
+        recovery_value=recovery_value,
     )
     from advisor.deck_edit_value import score_deck_effect
 
@@ -563,7 +576,7 @@ def score_effect_bundle(
             "upgrade_card",
             "transform_card",
         }:
-            score_deck_effect(draft, effect, world, repository)
+            score_deck_effect(draft, effect, world, repository, upgrades=upgrades)
         elif effect.kind in {"add_relic", "remove_relic"}:
             _score_relic_effect(
                 draft,

@@ -900,6 +900,12 @@ class DeckFitnessPolicy:
     def _card_name(self, card_id: str) -> str:
         return self._name("cards", card_id)
 
+    def _candidate_label(self, candidate: DecisionCandidate, card_id: str) -> str:
+        label = candidate.label.strip()
+        if not label or label.casefold() == card_id.casefold():
+            return self._card_name(card_id) if card_id else candidate.candidate_id
+        return candidate.label
+
     def _relic_name(self, relic_id: str) -> str:
         return self._name("relics", relic_id)
 
@@ -1170,7 +1176,7 @@ class DeckFitnessPolicy:
             if profile is None or not candidate.eligible:
                 assessments.append(CandidateAssessment(
                     candidate_id=candidate.candidate_id,
-                    label=candidate.label,
+                    label=self._candidate_label(candidate, card_id),
                     display_index=candidate.display_index,
                     eligible=candidate.eligible,
                     score=None,
@@ -1202,7 +1208,7 @@ class DeckFitnessPolicy:
             },) if profile_gaps else scope_notes
             assessments.append(CandidateAssessment(
                 candidate_id=candidate.candidate_id,
-                label=candidate.label,
+                label=self._candidate_label(candidate, card_id),
                 display_index=candidate.display_index,
                 eligible=True,
                 score=after.score,
@@ -1395,8 +1401,18 @@ class DeckFitnessPolicy:
 
         return raw_by_id, assessments, legacy_rows, {}
 
+    def _uncertain(self, request: DecisionRequest, gaps: Sequence[str]) -> Recommendation:
+        return self._build_uncertain(request, gaps, candidate_label=self._candidate_label)
+
     @classmethod
-    def _uncertain(cls, request: DecisionRequest, gaps: Sequence[str]) -> Recommendation:
+    def _build_uncertain(cls, request: DecisionRequest, gaps: Sequence[str], *, candidate_label=None) -> Recommendation:
+        def label(candidate: DecisionCandidate) -> str:
+            if candidate.candidate_id == "skip":
+                return "跳过"
+            if candidate_label is not None:
+                return candidate_label(candidate, str(candidate.payload.get("card") or "").upper())
+            return candidate.label.strip() or candidate.candidate_id
+
         return Recommendation(
             decision_id=request.decision_id,
             decision_type=request.decision_type,
@@ -1409,7 +1425,7 @@ class DeckFitnessPolicy:
             policy_version=cls.policy_version,
             candidates=tuple(
                 CandidateAssessment(
-                    candidate_id=c.candidate_id, label=c.label, display_index=c.display_index,
+                    candidate_id=c.candidate_id, label=label(c), display_index=c.display_index,
                     eligible=c.eligible, score=None, rank=None,
                 )
                 for c in request.candidates

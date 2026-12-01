@@ -8,6 +8,8 @@ var directory = Path.GetFullPath(args[0]);
 AdviceAvailabilityTests.Run();
 AdviceReasonTests.Run();
 BackendLivenessTests.Run();
+GenericAdviceRowsTests.Run();
+InPlaceBadgeLayoutTests.Run();
 ScoreTextTests.Run();
 AssemblyLoadContext.Default.Resolving += (context, name) =>
 {

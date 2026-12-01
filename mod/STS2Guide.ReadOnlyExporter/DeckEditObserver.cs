@@ -1,8 +1,10 @@
+using System.Reflection;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -11,6 +13,31 @@ namespace STS2Guide.ReadOnlyExporter;
 internal static class DeckEditObserver
 {
     private static readonly object Gate = new();
+    private static readonly FieldInfo? GridField =
+        typeof(NCardGridSelectionScreen).GetField(
+            "_grid",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        );
+    private static readonly FieldInfo? UpgradeSinglePreviewField =
+        typeof(NDeckUpgradeSelectScreen).GetField(
+            "_upgradeSinglePreviewContainer",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        );
+    private static readonly FieldInfo? UpgradeMultiPreviewField =
+        typeof(NDeckUpgradeSelectScreen).GetField(
+            "_upgradeMultiPreviewContainer",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        );
+    private static readonly FieldInfo? CardSelectPreviewField =
+        typeof(NDeckCardSelectScreen).GetField(
+            "_previewContainer",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        );
+    private static readonly FieldInfo? TransformPreviewField =
+        typeof(NDeckTransformSelectScreen).GetField(
+            "_previewContainer",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        );
     private static readonly Dictionary<
         NCardGridSelectionScreen,
         DeckEditSession
@@ -204,6 +231,64 @@ internal static class DeckEditObserver
             Sessions.Remove(owner);
         }
     }
+
+    internal static (IReadOnlyList<InPlaceBadgeTarget> Targets, Control? ClipControl) ResolveBadges(
+        NCardGridSelectionScreen owner,
+        IReadOnlyDictionary<string, GenericCandidateAdvice> adviceById)
+    {
+        lock (Gate)
+        {
+            if (!Sessions.TryGetValue(owner, out var session)
+                || IsPreviewVisible(owner))
+            {
+                return ([], null);
+            }
+            if (GridField?.GetValue(owner) is not NCardGrid grid
+                || !GodotObject.IsInstanceValid(grid)
+                || !grid.IsVisibleInTree())
+            {
+                return ([], null);
+            }
+            var targets = new List<InPlaceBadgeTarget>();
+            foreach (var holder in grid.CurrentlyDisplayedCardHolders)
+            {
+                if (!GodotObject.IsInstanceValid(holder)
+                    || !holder.IsVisibleInTree()
+                    || holder.CardModel is null)
+                {
+                    continue;
+                }
+                if (!session.Candidates.TryGetValue(holder.CardModel, out var candidateId)
+                    || !adviceById.TryGetValue(candidateId, out var advice)
+                    || !advice.Eligible)
+                {
+                    continue;
+                }
+                targets.Add(new InPlaceBadgeTarget(
+                    holder,
+                    holder.Hitbox,
+                    advice.Score,
+                    advice.Recommended
+                ));
+            }
+            return (targets, grid);
+        }
+    }
+
+    private static bool IsPreviewVisible(NCardGridSelectionScreen owner)
+        => owner switch
+        {
+            NDeckUpgradeSelectScreen => IsControlVisible(UpgradeSinglePreviewField?.GetValue(owner))
+                || IsControlVisible(UpgradeMultiPreviewField?.GetValue(owner)),
+            NDeckCardSelectScreen => IsControlVisible(CardSelectPreviewField?.GetValue(owner)),
+            NDeckTransformSelectScreen => IsControlVisible(TransformPreviewField?.GetValue(owner)),
+            _ => false,
+        };
+
+    private static bool IsControlVisible(object? candidate)
+        => candidate is Control control
+            && GodotObject.IsInstanceValid(control)
+            && control.IsVisibleInTree();
 
     internal static string? InferBaseOperation(
         NDeckCardSelectScreen owner,

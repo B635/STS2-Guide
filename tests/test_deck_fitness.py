@@ -5,7 +5,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from advisor.decision_core import PolicyRegistry
+from advisor.decision_core import DecisionCandidate, DecisionRequest, PolicyRegistry, WorldState
+from advisor.deck_edit import DeckEditPolicy
 from advisor.deck_fitness import DECK_FITNESS_POLICY_VERSION, DeckFitnessPolicy
 from advisor.golden_set import card_reward_request, load_golden_set, scoring_view
 from advisor.scoring_preferences import ScoringPreferences
@@ -93,6 +94,98 @@ class DeckFitnessPolicyTests(unittest.TestCase):
         self.assertNotIn("DEFEND_IRONCLAD", top["message"])
         self.assertEqual(top["code"], "deck_fitness:defense")
         self.assertGreater(top["delta"], 0)
+
+    def test_card_reward_label_falls_back_only_for_raw_ids(self):
+        original = card_reward_request(self.mapped_view)
+        cards = tuple(DecisionCandidate.create(
+            f"{index}:{card_id}", {"card": card_id}, label=label, display_index=index,
+        ) for index, (card_id, label) in enumerate((
+            ("DEFEND_IRONCLAD", "defend_ironclad"),
+            ("STRIKE_IRONCLAD", "Game title"),
+            ("BASH", " "),
+        )))
+        policy = DeckFitnessPolicy(self.repository)
+        expected = [self.repository.find_card(card_id)["name"] if index != 1 else "Game title"
+                    for index, card_id in enumerate(("DEFEND_IRONCLAD", "STRIKE_IRONCLAD", "BASH"))]
+        for world in (original.world, replace(original.world, map=None)):
+            with self.subTest(has_map=world.map is not None):
+                result = policy.recommend(replace(original, world=world, candidates=cards))
+                self.assertEqual([row.label for row in result.candidates], expected)
+
+    def test_fool_upgrades_use_assembly_fitness_and_keep_every_target(self):
+        original = card_reward_request(self.mapped_view)
+        state = original.world.scoring_state()
+        card_ids = ("STRIKE_FOOL", "DEFEND_FOOL", "FOOLISH_SHOT", "KI_HOP",
+                    "CHO_FIRM", "CHO_BARBS", "WAH_SWEEP", "HEAVY_SHOT")
+        counts = (5, 4, 1, 1, 1, 1, 1, 1)
+        state.update(character="FOOL", deck=[card(cid, count) for cid, count in zip(card_ids, counts)],
+                     relics=["SONG_BOW", "DOWSING_ROD"], relic_states=[])
+        world = WorldState.create(run_id=original.world.run_id, sequence=original.world.sequence,
+                                  state=state, map_context=state["map_context"])
+        targets = [cid for cid, count in zip(card_ids, counts) for _ in range(count)]
+        request = DecisionRequest.create(
+            decision_id="fool-upgrade", decision_type="deck_edit", world=world,
+            candidates=[DecisionCandidate.create(f"deck:{index}", {
+                "candidate_kind": "deck_edit", "entity_id": cid, "operation": "upgrade",
+                "upgrades": 0, "costs": [],
+            }, label=cid) for index, cid in enumerate(targets)],
+        )
+        result = DeckEditPolicy(self.repository).recommend(request)
+        self.assertEqual([row.candidate_id for row in result.candidates],
+                         [candidate.candidate_id for candidate in request.candidates])
+        for index, (cid, row) in enumerate(zip(targets, result.candidates)):
+            with self.subTest(card=cid):
+                self.assertIsNotNone(row.score, row.data_gaps)
+                self.assertIn(self.repository.find_card(cid)["name"], row.factors[0]["message"])
+                self.assertNotIn(cid, row.factors[0]["message"])
+                self.assertEqual(row.score, result.candidates[targets.index(cid)].score)
+
+    def test_upgrade_valuer_deduplicates_and_remove_uses_chinese_card_names(self):
+        from advisor.deck_edit_value import DeckUpgradeValuer
+
+        original = card_reward_request(self.mapped_view)
+        state = original.world.scoring_state()
+        card_ids = ("STRIKE_FOOL", "DEFEND_FOOL", "FOOLISH_SHOT", "KI_HOP",
+                    "CHO_FIRM", "CHO_BARBS", "WAH_SWEEP", "HEAVY_SHOT")
+        counts = (5, 4, 1, 1, 1, 1, 1, 1)
+        state.update(character="FOOL", deck=[card(cid, count) for cid, count in zip(card_ids, counts)],
+                     relics=["SONG_BOW", "DOWSING_ROD"], relic_states=[])
+        world = WorldState.create(run_id=original.world.run_id, sequence=original.world.sequence,
+                                  state=state, map_context=state["map_context"])
+        targets = [cid for cid, count in zip(card_ids, counts) for _ in range(count)]
+        request = DecisionRequest.create(
+            decision_id="fool-dedup", decision_type="deck_edit", world=world,
+            candidates=[DecisionCandidate.create(f"deck:{index}", {
+                "candidate_kind": "deck_edit", "entity_id": cid, "operation": "upgrade",
+                "upgrades": 0, "costs": [],
+            }, label=cid) for index, cid in enumerate(targets)],
+        )
+        valuer = DeckUpgradeValuer(request, DeckFitnessPolicy(self.repository))
+        calls = 0
+        real_evaluate = valuer._evaluate
+
+        def counted_evaluate(card_id, upgrades):
+            nonlocal calls
+            calls += 1
+            return real_evaluate(card_id, upgrades)
+
+        valuer._evaluate = counted_evaluate
+        for cid in targets:
+            valuer.value(cid, 0)
+        self.assertEqual(calls, len(card_ids))
+
+        remove_request = DecisionRequest.create(
+            decision_id="fool-remove", decision_type="deck_edit", world=world,
+            candidates=[DecisionCandidate.create(f"deck:{index}", {
+                "candidate_kind": "deck_edit", "entity_id": cid, "operation": "remove",
+                "upgrades": 0, "costs": [],
+            }, label=cid) for index, cid in enumerate(card_ids[:2])],
+        )
+        removed = DeckEditPolicy(self.repository).recommend(remove_request)
+        for cid, row in zip(card_ids[:2], removed.candidates):
+            self.assertIsNotNone(row.score)
+            self.assertIn(self.repository.find_card(cid)["name"], row.factors[0]["message"])
+            self.assertNotIn(cid, row.factors[0]["message"])
 
     def test_a_card_must_beat_skipping_by_the_acts_margin(self):
         from advisor.deck_fitness import PARAMETERS_KEY, _pick_margin

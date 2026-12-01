@@ -77,8 +77,13 @@ class DeckTargetPipelineTests(unittest.TestCase):
         first_row = first["recommendation"]["candidates"][0]
         second_row = second["recommendation"]["candidates"][0]
         self.assertNotEqual(first_row["score"], second_row["score"])
-        self.assertIn("DEFEND_IRONCLAD", json.dumps(second_row["factors"]))
-        self.assertNotIn("STRIKE_IRONCLAD", json.dumps(second_row["factors"]))
+        defend_name = self.repository.find_card("DEFEND_IRONCLAD")["name"]
+        strike_name = self.repository.find_card("STRIKE_IRONCLAD")["name"]
+        second_messages = " ".join(f["message"] for f in second_row["factors"])
+        self.assertIn(defend_name, second_messages)
+        self.assertNotIn(strike_name, second_messages)
+        self.assertNotIn("DEFEND_IRONCLAD", second_messages)
+        self.assertNotIn("STRIKE_IRONCLAD", second_messages)
 
     def test_checkpoint_preserves_targets_but_new_snapshot_cannot_reuse_them(self):
         with tempfile.TemporaryDirectory() as directory:

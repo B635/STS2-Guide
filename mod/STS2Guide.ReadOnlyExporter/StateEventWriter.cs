@@ -73,7 +73,14 @@ internal static class StateEventWriter
                 candidate.CandidateId,
                 candidate.Label,
                 candidate.DisplayIndex,
-                candidate.Eligible
+                candidate.Eligible,
+                candidate.EntityId,
+                candidate.Payload?.Upgrades,
+                candidate.UnavailableReason,
+                candidate.WireLabel ?? candidate.Label,
+                candidate.Kind,
+                candidate.Payload?.OfferKind,
+                candidate.GoldCost
             )).ToList(),
             pending.RouteContext
         );
@@ -939,7 +946,13 @@ internal static class StateEventWriter
                         index,
                         candidate.Eligible,
                         candidate.Kind,
-                        candidate.Payload
+                        candidate.Payload,
+                        candidate.EntityId,
+                        candidate.UnavailableReason,
+                        candidate.Label,
+                        candidate.Costs
+                            .FirstOrDefault(cost => cost.Kind == "gold" && cost.Amount > 0)
+                            ?.Amount
                     )
                 ).ToList(),
                 eventType,
@@ -1829,7 +1842,7 @@ internal static class StateEventWriter
                         ?? CandidateId(index, option),
                     Kind = "card",
                     EntityId = option.Card,
-                    Label = option.Card,
+                    Label = string.IsNullOrWhiteSpace(option.Title) ? option.Card : option.Title,
                     Eligible = true,
                     UnavailableReason = null,
                     Costs = [],
@@ -3229,7 +3242,11 @@ internal static class StateEventWriter
         int DisplayIndex,
         bool Eligible,
         string? Kind = null,
-        CandidatePayload? Payload = null
+        CandidatePayload? Payload = null,
+        string? EntityId = null,
+        string? UnavailableReason = null,
+        string? WireLabel = null,
+        int? GoldCost = null
     );
 
     private sealed record PendingChildParent(
@@ -3274,9 +3291,3 @@ internal sealed record PendingDecisionOptionView(
     int? AfflictionAmount
 );
 
-internal sealed record PendingDecisionCandidateView(
-    string CandidateId,
-    string Label,
-    int DisplayIndex,
-    bool Eligible
-);

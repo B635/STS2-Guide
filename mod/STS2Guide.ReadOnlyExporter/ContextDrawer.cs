@@ -2,13 +2,6 @@ using Godot;
 
 namespace STS2Guide.ReadOnlyExporter;
 
-internal readonly record struct ContextDrawerRow(
-    string Caption,
-    double? Score,
-    bool Recommended,
-    IReadOnlyList<string>? Reasons = null
-);
-
 internal readonly record struct ContextDrawerHandle(long Value)
 {
     internal bool IsValid => Value > 0;
@@ -43,8 +36,14 @@ internal static class ContextDrawer
     private static VBoxContainer? _rowColumn;
     private static ScrollContainer? _scroll;
     private static Button? _toggle;
+    private static Button? _expandRowsButton;
     private static Tween? _slideTween;
     private static List<ContextDrawerRowView> _rows = [];
+    private static IReadOnlyList<ContextDrawerRow> _fullRows = [];
+    private static IReadOnlyList<ContextDrawerRow>? _collapsedRows;
+    private static bool _showAllRows;
+    private static AdviceAvailability _lastAvailability = AdviceAvailability.Waiting;
+    private static long _rowGeneration;
     private static int _expandedRow = -1;
     private static Label? _statusLabel;
     private static Dictionary<string, Button> _routeModeButtons = new(
@@ -125,32 +124,94 @@ internal static class ContextDrawer
     internal static void Render(
         ContextDrawerHandle handle,
         IReadOnlyList<ContextDrawerRow> rows,
-        AdviceAvailability availability = AdviceAvailability.Ready)
+        AdviceAvailability availability = AdviceAvailability.Ready,
+        IReadOnlyList<ContextDrawerRow>? collapsedRows = null)
     {
         lock (Gate)
         {
-            if (handle != _activeHandle || _rows.Count != rows.Count)
+            if (!handle.IsValid || handle != _activeHandle || _rowColumn is null)
             {
                 return;
             }
-            if (_statusLabel is not null)
-                _statusLabel.Text = availability == AdviceAvailability.Ready
-                    ? "局面适合度 · 非胜率" : AdviceAvailabilityText.Message(availability);
-            for (var index = 0; index < rows.Count; index++)
-            {
-                var row = rows[index];
-                _rows[index].Render(row, index == _expandedRow);
-            }
-            if (_expandedRow >= 0 && !_rows[_expandedRow].HasReasons)
-                _expandedRow = -1;
+            _fullRows = rows;
+            _collapsedRows = collapsedRows is not null && collapsedRows.Count < rows.Count
+                ? collapsedRows
+                : null;
+            if (_collapsedRows is null)
+                _showAllRows = false;
+            _lastAvailability = availability;
+            RenderActiveRows();
         }
     }
 
-    private static void ToggleReasons(ContextDrawerHandle handle, int index)
+    private static void RenderActiveRows()
+    {
+        if (_rowColumn is null)
+            return;
+        var rows = _collapsedRows is not null && !_showAllRows
+            ? _collapsedRows
+            : _fullRows;
+        var rebuilt = _rows.Count != rows.Count;
+        if (rebuilt)
+        {
+            RebuildRows(_rowColumn, rows.Select(row => row.Caption).ToList());
+        }
+        else if (_expandedRow >= 0 && _rows[_expandedRow].Caption != rows[_expandedRow].Caption)
+        {
+            _expandedRow = -1;
+        }
+        if (_statusLabel is not null)
+            _statusLabel.Text = _lastAvailability == AdviceAvailability.Ready
+                ? "局面适合度 · 非胜率" : AdviceAvailabilityText.Message(_lastAvailability);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            _rows[index].Render(row, index == _expandedRow);
+        }
+        if (_expandedRow >= 0 && !_rows[_expandedRow].HasReasons)
+            _expandedRow = -1;
+
+        var buttonChanged = UpdateExpandRowsButton();
+        if (rebuilt || buttonChanged)
+            PlaceInternal();
+    }
+
+    private static bool UpdateExpandRowsButton()
+    {
+        if (_expandRowsButton is null || !GodotObject.IsInstanceValid(_expandRowsButton))
+            return false;
+        var shouldShow = _collapsedRows is not null && _fullRows.Count > _collapsedRows.Count;
+        var visibilityChanged = _expandRowsButton.Visible != shouldShow;
+        _expandRowsButton.Visible = shouldShow;
+        if (shouldShow)
+        {
+            var hiddenCount = _fullRows.Count - _collapsedRows!.Count;
+            _expandRowsButton.Text = _showAllRows
+                ? "收起 ▴"
+                : $"展开其余 {hiddenCount} 项 ▾";
+        }
+        return visibilityChanged;
+    }
+
+    private static void ToggleAllRows(ContextDrawerHandle handle)
     {
         lock (Gate)
         {
-            if (handle != _activeHandle || !IsValid() || index < 0 || index >= _rows.Count
+            if (handle != _activeHandle || !IsValid() || _collapsedRows is null)
+                return;
+            _showAllRows = !_showAllRows;
+            _expandedRow = -1;
+            RenderActiveRows();
+            PlaceInternal();
+        }
+    }
+
+    private static void ToggleReasons(ContextDrawerHandle handle, long generation, int index)
+    {
+        lock (Gate)
+        {
+            if (handle != _activeHandle || generation != _rowGeneration
+                || !IsValid() || index < 0 || index >= _rows.Count
                 || !_rows[index].HasReasons)
                 return;
             _expandedRow = _expandedRow == index ? -1 : index;
@@ -317,17 +378,55 @@ internal static class ContextDrawer
         _rowColumn = rowColumn;
         scroll.AddChild(rowColumn);
 
-        _rows = [];
+        RebuildRows(rowColumn, captions);
+
+        var expandHandle = _activeHandle;
+        var expandButton = new Button
+        {
+            Name = "STS2GuideExpandRowsButton",
+            Text = "",
+            Flat = true,
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            FocusMode = Control.FocusModeEnum.None,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0F, 26F),
+        };
+        expandButton.AddThemeFontSizeOverride("font_size", 14);
+        expandButton.AddThemeColorOverride("font_color", new Color(0.76F, 0.86F, 0.98F));
+        expandButton.AddThemeColorOverride("font_hover_color", new Color(1F, 0.82F, 0.36F));
+        expandButton.Pressed += () => ToggleAllRows(expandHandle);
+        column.AddChild(expandButton);
+        _expandRowsButton = expandButton;
+
+        return panel;
+    }
+
+    private static void RebuildRows(VBoxContainer rowColumn, IReadOnlyList<string> captions)
+    {
+        foreach (var row in _rows)
+        {
+            if (GodotObject.IsInstanceValid(row.Node))
+            {
+                if (row.Node.GetParent() == rowColumn)
+                    rowColumn.RemoveChild(row.Node);
+                row.Node.QueueFree();
+            }
+        }
+        _rows.Clear();
+        _expandedRow = -1;
+        var generation = ++_rowGeneration;
+        if (_scroll is not null && GodotObject.IsInstanceValid(_scroll))
+            _scroll.ScrollVertical = 0;
         var handle = _activeHandle;
         for (var index = 0; index < captions.Count; index++)
         {
             var capturedIndex = index;
             var row = new ContextDrawerRowView(index, captions[index],
-                () => ToggleReasons(handle, capturedIndex));
+                () => ToggleReasons(handle, generation, capturedIndex));
             rowColumn.AddChild(row.Node);
             _rows.Add(row);
         }
-        return panel;
     }
 
     private static void AddRouteModeButton(
@@ -619,7 +718,13 @@ internal static class ContextDrawer
         _rowColumn = null;
         _scroll = null;
         _toggle = null;
+        _expandRowsButton = null;
         _rows = [];
+        _fullRows = [];
+        _collapsedRows = null;
+        _showAllRows = false;
+        _lastAvailability = AdviceAvailability.Waiting;
+        _rowGeneration++;
         _expandedRow = -1;
         _routeModeButtons = new Dictionary<string, Button>(
             StringComparer.Ordinal

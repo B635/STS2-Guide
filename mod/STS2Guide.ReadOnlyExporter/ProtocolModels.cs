@@ -178,6 +178,9 @@ internal sealed class DeckCardState
 
 internal sealed class DecisionOption
 {
+    [JsonIgnore]
+    public string? Title { get; init; }
+
     [JsonPropertyName("candidate_id")]
     public string? CandidateId { get; set; }
 

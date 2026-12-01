@@ -7,7 +7,9 @@ internal static class AdviceAvailabilityTests
     {
         Check("""{"candidates":[{"score":50}],"data_gaps":["optional_missing"]}""", AdviceAvailability.Ready);
         Check("""{"candidates":[{"score":50,"eligible":true},{"score":null,"eligible":false}],"data_gaps":[]}""", AdviceAvailability.Ready);
-        Check("""{"candidates":[{"score":50,"eligible":true},{"score":null,"eligible":true,"data_gaps":["unknown_card:X"]}],"data_gaps":[]}""", AdviceAvailability.DataMissing);
+        Check("""{"candidates":[{"score":50,"eligible":true},{"score":null,"eligible":true,"data_gaps":["unknown_card:X"]}],"data_gaps":[]}""", AdviceAvailability.Partial);
+        Check("""{"candidates":[{"score":52,"eligible":true},{"score":null,"eligible":true,"data_gaps":["deck_edit:upgrade_delta_unknown"]}],"data_gaps":[]}""", AdviceAvailability.Partial);
+        Check("""{"candidates":[{"score":null,"eligible":true,"data_gaps":["deck_edit:upgrade_delta_unknown"]}],"data_gaps":[]}""", AdviceAvailability.DataMissing);
         Check("""{"candidates":[{"score":null,"eligible":false}],"data_gaps":[]}""", AdviceAvailability.Unavailable);
         Check("""{"candidates":[{"score":null}],"data_gaps":["risk_profile_missing:route_risk_profile_v1"]}""", AdviceAvailability.DataMissing);
         Check("""{"candidates":[{"score":null}],"data_gaps":["route_search_limit_exceeded"]}""", AdviceAvailability.Unavailable);
@@ -17,6 +19,8 @@ internal static class AdviceAvailabilityTests
         Check("""{"candidates":[{"score":52,"data_gaps":["unknown_card:DECK_CARD"]}],"data_gaps":[]}""", AdviceAvailability.Ready);
         if (AdviceAvailabilityText.Message(AdviceAvailability.Waiting) != "等待当前建议")
             throw new Exception("Waiting must not claim backend is offline.");
+        if (AdviceAvailabilityText.Message(AdviceAvailability.Partial) != "部分候选暂缺估值")
+            throw new Exception("Partial availability message mismatch.");
         if (AdviceAvailabilityText.Message(AdviceAvailability.Unavailable) != "建议暂不可用")
             throw new Exception("Unknown cause must stay generic.");
         var directory = Path.Combine(Path.GetTempPath(), "guide-advice-test-" + Guid.NewGuid().ToString("N"));
@@ -50,6 +54,8 @@ internal static class AdviceAvailabilityTests
             Expect(AdviceAvailability.Waiting, false);
             File.WriteAllText(path, """{"event_id":"current","recommendation":{"candidates":[{"score":null}],"data_gaps":["hp_missing"]}}""");
             Expect(AdviceAvailability.DataMissing, true);
+            File.WriteAllText(path, """{"event_id":"current","recommendation":{"candidates":[{"score":55,"eligible":true},{"score":null,"eligible":true}],"data_gaps":[]}}""");
+            Expect(AdviceAvailability.Partial, true);
             File.WriteAllText(path, """{"event_id":"current","recommendation":{"candidates":[{"score":71}],"data_gaps":[]}}""");
             Expect(AdviceAvailability.Ready, true);
         }

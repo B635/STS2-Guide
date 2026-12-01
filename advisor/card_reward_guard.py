@@ -36,4 +36,4 @@ class GuardedCardRewardPolicy:
             uncertain = getattr(self.primary, "_uncertain", None)
             if callable(uncertain):
                 return uncertain(request, (ERROR_GAP,))
-            return DeckFitnessPolicy._uncertain(request, (ERROR_GAP,))
+            return DeckFitnessPolicy._build_uncertain(request, (ERROR_GAP,))

@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,9 +16,11 @@ from advisor.decision_core import (
     DecisionRequest,
     WorldState,
 )
+from advisor.scoring_preferences import ScoringPreferences
 from storage.release_database import (
     DEFAULT_GUIDE_PARAMETERS_PATH,
     GUIDE_PARAMETER_KEYS,
+    build_release_database,
 )
 from storage.relational import RelationalRepository
 
@@ -25,32 +28,37 @@ from storage.relational import RelationalRepository
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _world(*, hp=60, deck=None, route_mode="balanced", route=False):
-    map_context = None
-    if route:
-        map_context = {
-            "nodes": [{
-                "node_id": "1:0",
-                "kind": "ELITE",
-                "row": 1,
-                "col": 0,
-                "edges": [],
-            }],
-            "available_next_node_ids": ["1:0"],
-        }
+def _route(*kinds, explicit_next=True):
+    path = ("CAMPFIRE", *kinds, "BOSS")
+    return {
+        "nodes": [
+            {
+                "node_id": str(row), "kind": kind, "row": row, "col": 0,
+                "edges": [str(row + 1)] if row + 1 < len(path) else [],
+            }
+            for row, kind in enumerate(path)
+        ],
+        "current_node_id": "0",
+        "available_next_node_ids": ["1"] if explicit_next else [],
+        "boss_node_ids": [str(len(path) - 1)],
+        "boss_encounter_ids": ["VANTOM_BOSS"],
+    }
+
+
+def _world(*, hp=60, deck=None, route_mode="balanced", route=None, act=1):
     return WorldState.create(
         run_id="campfire-run",
         sequence=4,
         route_mode=route_mode,
         state={
             "character": "IRONCLAD",
-            "act": 1,
+            "act": act,
             "floor": 7,
             "hp": hp,
             "max_hp": 80,
             "gold": 99,
             "energy": 3,
-            "deck": deck or [
+            "deck": deck if deck is not None else [
                 {"card": "STRIKE_IRONCLAD", "count": 5},
                 {"card": "DEFEND_IRONCLAD", "count": 4},
             ],
@@ -58,7 +66,7 @@ def _world(*, hp=60, deck=None, route_mode="balanced", route=False):
             "potions": [],
             "max_potion_slots": 3,
         },
-        map_context=map_context,
+        map_context=route,
     )
 
 
@@ -144,20 +152,23 @@ class CampfirePolicyTests(unittest.TestCase):
             "test",
         )
         cls.policy = CampfirePolicy(cls.repository)
+        contextual_db = Path(cls.tempdir.name) / "contextual.db"
+        build_release_database(
+            contextual_db, Path(ROOT) / "data/knowledge.json", Path(ROOT) / "data/community_scores.json",
+        )
+        cls.contextual_policy = CampfirePolicy(RelationalRepository(str(contextual_db)))
 
     @classmethod
     def tearDownClass(cls):
         cls.tempdir.cleanup()
 
     def test_low_hp_dangerous_route_prefers_rest(self):
-        result = self.policy.recommend(_request(
-            [
-                _candidate("rest", "rest", _heal(24)),
-                _candidate("smith", "smith"),
-            ],
-            world=_world(hp=20, route=True),
-        ))
-        self.assertEqual(result.recommended_candidate_id, "rest")
+        for route, threat in ((_route("ELITE"), "精英"), (_route(), "首领")):
+            with self.subTest(threat=threat):
+                result = self._rest_or_smith(20, route=route, extra_card={"card": "BODY_SLAM"})
+                self.assertEqual(result.recommended_candidate_id, "rest")
+                self.assertGreater(self._rest_lead(result), 5)
+                self.assertIn(threat, self._messages(result, "rest"))
 
     def test_full_hp_prefers_known_upgrade_over_wasted_heal(self):
         result = self.policy.recommend(_request(
@@ -168,6 +179,8 @@ class CampfirePolicyTests(unittest.TestCase):
             world=_world(hp=80),
         ))
         self.assertEqual(result.recommended_candidate_id, "smith")
+        self.assertEqual(self._row(result, "rest").score, 50.0)
+        self.assertIn("有效回血 0 点", self._messages(result, "rest"))
 
     def test_healing_is_capped_by_missing_hp(self):
         small = self.policy.recommend(_request(
@@ -309,6 +322,40 @@ class CampfirePolicyTests(unittest.TestCase):
         self.assertEqual(result.status, "recommend")
         self.assertEqual(result.recommended_candidate_id, "special")
 
+    def test_special_action_recovery_competes_on_the_same_scale(self):
+        result = self.contextual_policy.recommend(_request(
+            [
+                _candidate("rest", "rest", _heal(24)),
+                _candidate("smith", "smith"),
+                _candidate("special", "special", [*_heal(24), {
+                    "kind": "gold_delta", "amount": 12, "source_code": "fixture:campfire_option",
+                }]),
+            ],
+            world=_world(hp=46, route=_route("ELITE")),
+        ))
+        self.assertEqual(result.recommended_candidate_id, "special")
+        rest, _, special = result.candidates
+        self.assertAlmostEqual(special.score - rest.score, 1.0)
+        self.assertIn("有效回血 24 点", self._messages(result, "special"))
+
+    def test_unmodeled_special_action_keeps_the_final_choice_uncertain(self):
+        result = self.policy.recommend(_request(
+            [
+                _candidate("rest", "rest", _heal(24)),
+                _candidate("smith", "smith"),
+                _candidate("special", "special", [{
+                    "kind": "followup_choice", "certainty": "unknown",
+                    "source_code": "game_api:rest_action_unmodeled",
+                }]),
+            ],
+            world=_world(hp=46),
+        ))
+        self.assertEqual(result.status, "uncertain")
+        self.assertIsNone(result.recommended_candidate_id)
+        self.assertIsNone(self._row(result, "special").score)
+        self.assertIsNotNone(self._row(result, "rest").score)
+        self.assertIsNotNone(self._row(result, "smith").score)
+
     def test_hp_safety_floor_prevents_harmful_special(self):
         result = self.policy.recommend(_request(
             [
@@ -319,7 +366,7 @@ class CampfirePolicyTests(unittest.TestCase):
                 }]),
                 _candidate("leave", "leave"),
             ],
-            world=_world(hp=35, route=True),
+            world=_world(hp=35, route=_route("ELITE")),
         ))
         self.assertEqual(result.recommended_candidate_id, "leave")
         harmful = next(
@@ -348,13 +395,18 @@ class CampfirePolicyTests(unittest.TestCase):
         second = self.policy.recommend(request).as_dict()
         self.assertEqual(first, second)
 
-    def _rest_or_smith(self, hp, *, heal=24, route=False):
-        return self.policy.recommend(_request(
+    def _rest_or_smith(self, hp, *, heal=24, route=None, extra_card=None, mode="balanced"):
+        world = _world(hp=hp, route=route, route_mode=mode)
+        if extra_card is not None:
+            deck = [*(entry.as_dict() for entry in world.deck), extra_card]
+            world = _world(hp=hp, route=route, route_mode=mode, deck=deck)
+        policy = self.contextual_policy if route is not None else self.policy
+        return policy.recommend(_request(
             [
                 _candidate("rest", "rest", _heal(heal)),
                 _candidate("smith", "smith"),
             ],
-            world=_world(hp=hp, route=route),
+            world=world,
         ))
 
     @staticmethod
@@ -364,42 +416,114 @@ class CampfirePolicyTests(unittest.TestCase):
             if row.candidate_id == candidate_id
         )
 
-    def _rule_message(self, result, candidate_id):
-        return next(
-            item["message"]
-            for item in self._row(result, candidate_id).factors
-            if item["code"] == "campfire_rest_rule"
+    def _messages(self, result, candidate_id):
+        return " ".join(item["message"] for item in self._row(result, candidate_id).factors)
+
+    def _rest_lead(self, result):
+        return self._row(result, "rest").score - self._row(result, "smith").score
+
+    def test_mid_hp_compares_contextual_strong_and_weak_upgrades(self):
+        route = _route("MONSTER", "CAMPFIRE")
+        strong = self._rest_or_smith(46, route=route, extra_card={"card": "BODY_SLAM"})
+        weak = self._rest_or_smith(46, route=route, extra_card={"card": "SHRUG_IT_OFF", "upgrades": 1})
+        self.assertEqual(strong.recommended_candidate_id, "smith")
+        self.assertEqual(weak.recommended_candidate_id, "rest")
+        self.assertEqual(self._row(strong, "rest").score, self._row(weak, "rest").score)
+        self.assertGreater(self._row(strong, "smith").score, self._row(weak, "smith").score)
+        for action in ("rest", "smith"):
+            reasons = self._messages(strong, action)
+            for phrase in ("57.5%", "有效回血 24 点", "未见精英或首领", "全身撞击", "锻造更划算"):
+                self.assertIn(phrase, reasons)
+            self.assertNotIn("BODY_SLAM", reasons)
+            self.assertIn("打击", self._messages(weak, action))
+            self.assertIn("休息更稳", self._messages(weak, action))
+
+    def test_mid_hp_flips_with_elite_or_boss_and_responds_to_distance(self):
+        routes = (
+            _route("MONSTER", "CAMPFIRE", "ELITE"),
+            _route("MONSTER", "ELITE", "CAMPFIRE"),
+            _route("ELITE", "CAMPFIRE", explicit_next=False),
+            _route(),
         )
+        results = [
+            self._rest_or_smith(46, route=route, extra_card={"card": "BODY_SLAM"})
+            for route in routes
+        ]
+        rest_scores = [self._row(result, "rest").score for result in results]
+        self.assertEqual(rest_scores, sorted(set(rest_scores)))
+        self.assertEqual(results[0].recommended_candidate_id, "smith")
+        self.assertIn("未见精英或首领", self._messages(results[0], "rest"))
+        self.assertIn("2 步内的精英", self._messages(results[1], "rest"))
+        self.assertEqual(results[2].recommended_candidate_id, "rest")
+        self.assertEqual(results[3].recommended_candidate_id, "rest")
+        self.assertIn("1 步内的首领", self._messages(results[3], "smith"))
 
-    def test_rest_rule_decides_at_the_sixty_percent_edge(self):
-        # Max HP 80: 47 is 58.75%, 48 is exactly 60%. A 2 HP heal scores
-        # below the upgrade and a 24 HP heal above it; the rule alone decides.
-        margin = self.repository.mechanic_constant(REST_RULE_KEY)["rule_margin"]
-        for hp, expected, other, message in (
-            (47, "rest", "smith", "生命 58%，低于 60%：休息更稳。"),
-            (48, "smith", "rest", "生命 60%，不低于 60%：锻造更划算。"),
-        ):
-            for heal in (2, 24):
-                with self.subTest(hp=hp, heal=heal):
-                    result = self._rest_or_smith(hp, heal=heal)
-                    self.assertEqual(result.status, "recommend")
-                    self.assertEqual(result.recommended_candidate_id, expected)
-                    self.assertEqual(result.data_gaps, ())
-                    self.assertEqual(self._rule_message(result, expected), message)
-                    self.assertGreaterEqual(
-                        self._row(result, expected).score
-                        - self._row(result, other).score,
-                        margin,
-                    )
+    def test_only_connected_branches_count_as_threats(self):
+        route = _route("MONSTER", "CAMPFIRE", explicit_next=False)
+        route["nodes"].append({"node_id": "elite", "kind": "ELITE", "row": 1, "edges": ["2"]})
+        disconnected = self._rest_or_smith(46, route=route)
+        route["nodes"][0]["edges"].append("elite")
+        connected = self._rest_or_smith(46, route=route)
+        self.assertIn("未见精英或首领", self._messages(disconnected, "rest"))
+        self.assertIn("1 步内的精英", self._messages(connected, "rest"))
+        self.assertGreater(self._row(connected, "rest").score, self._row(disconnected, "rest").score)
 
-    def test_rest_rule_does_not_read_the_route(self):
-        # An elite next raises the heal value, but 62% HP still smiths.
-        result = self._rest_or_smith(50, route=True)
+    def test_invalid_map_uses_neutral_health_and_static_upgrade(self):
+        route = _route("ELITE")
+        route["nodes"][1]["edges"] = ["0"]
+        result = self._rest_or_smith(46, route=route)
+        fallback = self._rest_or_smith(46)
+        self.assertEqual([row.score for row in result.candidates], [row.score for row in fallback.candidates])
+        self.assertIn("按中性压力估值", self._messages(result, "rest"))
+        self.assertIn("升级收益来自已知静态效果", self._messages(result, "smith"))
+
+    def test_mid_hp_route_modes_flip_in_order(self):
+        route = _route("MONSTER", "CAMPFIRE")
+        results = [
+            self._rest_or_smith(46, route=route, extra_card={"card": "ANGER"}, mode=mode)
+            for mode in ("growth", "balanced", "survival")
+        ]
+        leads = [self._rest_lead(result) for result in results]
+        self.assertEqual(leads, sorted(set(leads)))
+        self.assertEqual(results[0].recommended_candidate_id, "smith")
+        self.assertEqual(results[2].recommended_candidate_id, "rest")
+        self.assertIn("激进成长", self._messages(results[0], "smith"))
+        self.assertIn("稳健生存", self._messages(results[2], "rest"))
+
+    def test_more_effective_heal_changes_order_at_the_same_hp(self):
+        small = self._rest_or_smith(48, heal=2)
+        large = self._rest_or_smith(48, heal=24)
+        self.assertEqual(small.recommended_candidate_id, "smith")
+        self.assertEqual(large.recommended_candidate_id, "rest")
+        self.assertIn("按中性压力估值", self._messages(large, "rest"))
+        self.assertIn("升级收益来自已知静态效果", self._messages(large, "smith"))
+
+    def test_near_full_hp_prefers_contextual_upgrade(self):
+        result = self._rest_or_smith(79, route=_route(), extra_card={"card": "BODY_SLAM"})
         self.assertEqual(result.recommended_candidate_id, "smith")
-        self.assertEqual(
-            self._rule_message(result, "rest"),
-            "生命 62%，不低于 60%：休息收益有限。",
-        )
+        self.assertLess(self._row(result, "rest").score, 50.2)
+        self.assertIn("有效回血 1 点", self._messages(result, "smith"))
+
+    def test_later_act_and_local_survival_preference_raise_recovery(self):
+        candidates = [_candidate("rest", "rest", _heal(24))]
+        route = _route()
+        results = [
+            self.policy.recommend(_request(candidates, world=_world(hp=46, route=route, act=act)))
+            for act in (1, 2, 3)
+        ]
+        scores = [self._row(result, "rest").score for result in results]
+        self.assertEqual(scores, sorted(set(scores)))
+        survival = CampfirePolicy(self.repository, ScoringPreferences(survival=1.25))
+        result = survival.recommend(_request(candidates, world=_world(hp=46, route=route)))
+        self.assertGreater(self._row(result, "rest").score, scores[0])
+
+    def test_missing_chinese_name_uses_chinese_placeholder(self):
+        with patch.object(self.policy.fitness_policy, "_card_name", return_value="STRIKE_IRONCLAD"):
+            result = self._rest_or_smith(75)
+        for action in ("rest", "smith"):
+            reasons = self._messages(result, action)
+            self.assertIn("中文名缺失", reasons)
+            self.assertNotIn("STRIKE_IRONCLAD", reasons)
 
     def test_unknown_hp_is_a_disclosed_gap(self):
         result = self._rest_or_smith(None)
@@ -410,9 +534,8 @@ class CampfirePolicyTests(unittest.TestCase):
             self.assertIsNone(row.score)
             self.assertIn("campfire_rule:hp_missing", row.data_gaps)
 
-    def test_rest_rule_parameters_missing_or_invalid_fail_closed(self):
+    def test_historical_rest_rule_parameters_reject_invalid_values(self):
         valid = self.repository.mechanic_constant(REST_RULE_KEY)
-        original = self.repository.mechanic_constant
         cases = {
             "missing": (None, "campfire_rule:parameters_missing"),
             "other version": (
@@ -441,19 +564,8 @@ class CampfirePolicyTests(unittest.TestCase):
             ),
         }
         for name, (params, gap) in cases.items():
-            self.assertEqual(rest_rule_parameter_gaps(params), (gap,), name)
-            with self.subTest(name), patch.object(
-                self.repository,
-                "mechanic_constant",
-                side_effect=lambda key, p=params: (
-                    p if key == REST_RULE_KEY else original(key)
-                ),
-            ):
-                result = self._rest_or_smith(30)
-                self.assertEqual(result.status, "uncertain")
-                self.assertIsNone(result.recommended_candidate_id)
-                self.assertIn(gap, result.data_gaps)
-                self.assertTrue(all(row.score is None for row in result.candidates))
+            with self.subTest(name=name):
+                self.assertEqual(rest_rule_parameter_gaps(params), (gap,))
 
     def test_shipped_rest_rule_parameters_are_valid(self):
         with open(DEFAULT_GUIDE_PARAMETERS_PATH, encoding="utf-8") as stream:
@@ -472,10 +584,19 @@ class CampfirePolicyTests(unittest.TestCase):
                 world=_world(hp=79, deck=[{"card": "BASH"}]),
             ))
         self.assertEqual(result.recommended_candidate_id, "rest")
-        self.assertIn(
-            "campfire_rest_rule_not_applied",
-            {item["code"] for item in self._row(result, "smith").factors},
-        )
+        self.assertIn("升级暂无正收益", self._messages(result, "smith"))
+
+    def test_no_recommendation_when_heal_and_upgrade_have_zero_gain(self):
+        original = self.repository.find_card("BASH")
+        card = {**original, "cost": 2, "upgrade": {"cost": "+1"}}
+        with patch.object(self.repository, "find_card", return_value=card):
+            result = self.policy.recommend(_request(
+                [_candidate("smith", "smith"), _candidate("rest", "rest", _heal(0))],
+                world=_world(hp=80, deck=[{"card": "BASH"}]),
+            ))
+        self.assertIsNone(result.recommended_candidate_id)
+        self.assertEqual(result.status, "uncertain")
+        self.assertEqual([row.score for row in result.candidates], [50.0, 50.0])
 
 
 if __name__ == "__main__":

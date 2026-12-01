@@ -7,6 +7,7 @@ internal sealed class ContextDrawerRowView
 {
     internal PanelContainer Node { get; }
     internal bool HasReasons { get; private set; }
+    internal string Caption => _caption.Text;
     private readonly Label _caption;
     private readonly Label _score;
     private readonly Label _marker;

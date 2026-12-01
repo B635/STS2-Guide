@@ -235,8 +235,14 @@ internal static class RunStateReader
 
     internal static DecisionOption ReadDecisionOption(CardModel model)
     {
-        return new DecisionOption
+        var title = model.Title;
+        return ReadCardOption(model, string.IsNullOrWhiteSpace(title) ? null : title);
+    }
+
+    private static DecisionOption ReadCardOption(CardModel model, string? title)
+        => new()
         {
+            Title = title,
             Card = StableIds.FromType(
                 model.GetType(),
                 "Model",
@@ -264,11 +270,10 @@ internal static class RunStateReader
                 ? null
                 : Math.Max(0, model.Affliction.Amount),
         };
-    }
 
     private static DeckCardState ReadDeckCard(CardModel model)
     {
-        var option = ReadDecisionOption(model);
+        var option = ReadCardOption(model, null);
         return new DeckCardState
         {
             Card = option.Card,

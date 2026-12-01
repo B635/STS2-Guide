@@ -23,9 +23,12 @@ internal static class CardRewardAdvicePanel
     private static Godot.Timer? _timer;
     private static PendingDecisionView? _pending;
     private static List<string> _captions = [];
+    private static List<NGridCardHolder> _cardHolders = [];
+    private static IReadOnlyList<ContextDrawerRow>? _lastRows;
     private static ContextDrawerHandle _drawerHandle;
     private static long _lastWriteTicks;
     private static readonly BackendLiveness Backend = new();
+    private static readonly InPlaceScoreBadges Badges = new();
     private static SpecialRewardExpectation? _specialExpectation;
 
     internal static void PrepareSpecialReward(
@@ -142,6 +145,8 @@ internal static class CardRewardAdvicePanel
                 }
 
                 _screen = screen;
+                _cardHolders = CollectCardHolders(screen, _pending.Options.Count);
+                _lastRows = null;
                 if (_pending.CanSkip)
                 {
                     captions.Add("跳过");
@@ -202,10 +207,13 @@ internal static class CardRewardAdvicePanel
             _timer.QueueFree();
         }
         ContextDrawer.Hide(_drawerHandle);
+        Badges.Hide();
         _screen = null;
         _timer = null;
         _pending = null;
         _captions = [];
+        _cardHolders = [];
+        _lastRows = null;
         _drawerHandle = default;
         _lastWriteTicks = 0;
     }
@@ -258,6 +266,7 @@ internal static class CardRewardAdvicePanel
             }
             if (writeTicks == _lastWriteTicks)
             {
+                SyncBadges();
                 return;
             }
             try
@@ -270,7 +279,9 @@ internal static class CardRewardAdvicePanel
                     Invalidate(result.Availability);
                     return;
                 }
+                _lastRows = rows;
                 ContextDrawer.Render(_drawerHandle, rows, result.Availability);
+                SyncBadges();
                 _lastWriteTicks = writeTicks;
             }
             catch (Exception exception)
@@ -467,6 +478,8 @@ internal static class CardRewardAdvicePanel
         {
             return;
         }
+        _lastRows = null;
+        Badges.Clear();
         var rows = _captions
             .Select(caption => new ContextDrawerRow(
                 caption,
@@ -475,6 +488,45 @@ internal static class CardRewardAdvicePanel
             ))
             .ToList();
         ContextDrawer.Render(_drawerHandle, rows, availability);
+    }
+
+    private static List<NGridCardHolder> CollectCardHolders(
+        NCardRewardSelectionScreen screen,
+        int expectedCount)
+    {
+        var holders = new List<NGridCardHolder>();
+        if (CardRowField?.GetValue(screen) is not Control cardRow)
+            return holders;
+        foreach (var child in cardRow.GetChildren())
+        {
+            if (child is NGridCardHolder { CardModel: not null } holder)
+                holders.Add(holder);
+        }
+        return holders.Count == expectedCount ? holders : [];
+    }
+
+    private static void SyncBadges()
+    {
+        if (_screen is null || _pending is null || _lastRows is null
+            || _cardHolders.Count != _pending.Options.Count
+            || _lastRows.Count < _cardHolders.Count)
+        {
+            Badges.Clear();
+            return;
+        }
+        var targets = new List<InPlaceBadgeTarget>(_cardHolders.Count);
+        for (var index = 0; index < _cardHolders.Count; index++)
+        {
+            var holder = _cardHolders[index];
+            var row = _lastRows[index];
+            targets.Add(new InPlaceBadgeTarget(
+                holder,
+                holder.Hitbox,
+                row.Score,
+                row.Recommended
+            ));
+        }
+        Badges.Sync(_screen, targets);
     }
 
     private static bool TryReadString(

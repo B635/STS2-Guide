@@ -17,5 +17,8 @@
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/AdviceFileReader.cs" Link="AdviceFileReader.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/BackendLiveness.cs" Link="BackendLiveness.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ScoreText.cs" Link="ScoreText.cs" />
+    <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ContextDrawerRow.cs" Link="ContextDrawerRow.cs" />
+    <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/GenericAdviceRows.cs" Link="GenericAdviceRows.cs" />
+    <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/InPlaceBadgeLayout.cs" Link="InPlaceBadgeLayout.cs" />
   </ItemGroup>
 </Project>

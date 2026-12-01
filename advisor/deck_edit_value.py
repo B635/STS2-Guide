@@ -1,8 +1,9 @@
 """Deterministic upgrade/removal opportunity values from structured cards."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import Counter
+from functools import cached_property
 import re
 from typing import Any, Mapping
 
@@ -10,9 +11,11 @@ from advisor.character_mechanics import (
     build_mechanic_context,
     signals_for_card,
 )
-from advisor.choice_effects import AssessmentDraft, ChoiceEffect
+from advisor.choice_effects import AssessmentDraft, ChoiceEffect, factor
 from advisor.contextual_scoring import card_energy_cost
-from advisor.decision_core import WorldState
+from advisor.decision_core import DecisionRequest, WorldState
+from advisor.deck_fitness import DeckFitnessPolicy
+from advisor.deck_mechanics import enchant
 from storage.relational import RelationalRepository
 
 
@@ -22,6 +25,7 @@ class DeckEditOpportunity:
     target_id: str | None
     value: float | None
     data_gaps: tuple[str, ...] = ()
+    contextual: bool = False
 
 
 def _number(value: Any) -> float | None:
@@ -88,6 +92,79 @@ def _upgrade_value(card: Mapping[str, Any]) -> float | None:
     return round(max(0.0, min(18.0, value)), 4)
 
 
+class DeckUpgradeValuer:
+    """Compare single-card upgrades against one baseline per decision."""
+
+    def __init__(self, request: DecisionRequest, policy: DeckFitnessPolicy):
+        self.request = request
+        self.policy = policy
+        self._values: dict[tuple[str, int], DeckEditOpportunity] = {}
+
+    @cached_property
+    def _context_result(self):
+        return self.policy.deck_context(self.request)
+
+    @cached_property
+    def _baseline(self):
+        context, _ = self._context_result
+        return context.score(context.deck)
+
+    @cached_property
+    def _positions(self):
+        positions = {}
+        index = 0
+        for entry in self.request.world.deck:
+            positions.setdefault((entry.card, entry.upgrades), []).append((index, entry))
+            index += entry.count
+        return positions
+
+    def value(self, card_id: str, upgrades: int) -> DeckEditOpportunity:
+        key = (card_id, upgrades)
+        if key not in self._values:
+            self._values[key] = self._evaluate(card_id, upgrades)
+        return self._values[key]
+
+    def _evaluate(self, card_id: str, upgrades: int) -> DeckEditOpportunity:
+        if upgrades != 0:
+            return DeckEditOpportunity("upgrade", None, None, ("deck_edit:repeat_upgrade_unmodeled",))
+        repository = self.policy.repository
+        card = repository.find_card(card_id)
+        if card is None:
+            return DeckEditOpportunity("upgrade", None, None, (f"unknown_card:{card_id}",))
+        positions = self._positions.get((card_id, upgrades))
+        if not positions:
+            return DeckEditOpportunity("upgrade", None, None, ("deck_edit:targets_state_mismatch",))
+        context, context_gaps = self._context_result
+        if context is None:
+            value = _upgrade_value(card)
+            gaps = ("deck_edit:upgrade_delta_unknown", *context_gaps) if value is None else ()
+            return DeckEditOpportunity("upgrade", card_id, value, gaps)
+
+        index, entry = positions[0]
+        # The target wire identity does not distinguish instance modifiers.
+        # Only evaluate a replacement when every matching entry has the same modifiers.
+        if any(replace(other, count=entry.count) != entry for _, other in positions[1:]):
+            return DeckEditOpportunity("upgrade", None, None, ("deck_edit:upgrade_target_instance_ambiguous",))
+        upgraded, profile_gaps = self.policy._card(card_id.upper(), upgrades + 1)
+        if upgraded is None or context.deck[index] is None:
+            return DeckEditOpportunity(
+                "upgrade", None, None, ("deck_edit:upgrade_delta_unknown", *profile_gaps),
+            )
+        if entry.enchantment:
+            upgraded, enchant_gaps = enchant(
+                upgraded, repository.find_assembly_fact("enchantments", entry.enchantment.upper()),
+                float(entry.enchantment_amount or 1.0),
+            )
+            profile_gaps = (*profile_gaps, *enchant_gaps)
+
+        baseline, baseline_gaps = self._baseline
+        cards = list(context.deck)
+        cards[index] = upgraded
+        after, after_gaps = context.score(cards)
+        gaps = tuple(dict.fromkeys((*context.gaps, *profile_gaps, *baseline_gaps, *after_gaps)))
+        return DeckEditOpportunity("upgrade", card_id, after.raw - baseline.raw, gaps, contextual=True)
+
+
 def verified_targets(world: WorldState, operation: str, facts):
     """Validate complete snapshot-scoped facts; never infer game eligibility."""
     if facts is None:
@@ -125,34 +202,37 @@ def verified_targets(world: WorldState, operation: str, facts):
 
 def best_upgrade_opportunity(
     world: WorldState,
-    repository: RelationalRepository,
-    target_facts=None,
+    target_facts,
+    upgrades: DeckUpgradeValuer,
 ) -> DeckEditOpportunity:
     targets, gaps = verified_targets(world, "upgrade", target_facts)
     if gaps:
         return DeckEditOpportunity("upgrade", None, None, gaps)
-    best_id = None
-    best_value = -1.0
+    best = None
     unknown = 0
+    scored_gaps: list[str] = []
+    unknown_gaps: list[str] = []
     for target in targets:
-        if target["upgrades"] > 0:
-            return DeckEditOpportunity("upgrade", None, None, ("deck_edit:repeat_upgrade_unmodeled",))
-        card = repository.find_card(target["card"])
-        if card is None:
-            return DeckEditOpportunity("upgrade", None, None, (f"unknown_card:{target['card']}",))
-        value = _upgrade_value(card)
-        if value is None:
+        opportunity = upgrades.value(target["card"], target["upgrades"])
+        if (target["upgrades"] > 0
+                or any(gap.startswith("unknown_card:") for gap in opportunity.data_gaps)):
+            return opportunity
+        if opportunity.value is None:
             unknown += 1
+            unknown_gaps.extend(opportunity.data_gaps)
             continue
-        if value > best_value:
-            best_id = target["card"]
-            best_value = value
-    if best_id is None:
-        return DeckEditOpportunity("upgrade", None, None, ("deck_edit:upgrade_delta_unknown",))
+        scored_gaps.extend(opportunity.data_gaps)
+        if best is None or opportunity.value > best.value:
+            best = opportunity
+    if best is None:
+        gaps = tuple(dict.fromkeys(("deck_edit:upgrade_delta_unknown", *unknown_gaps)))
+        return DeckEditOpportunity("upgrade", None, None, gaps)
     # The best upgrade is at least the best one that can be valued: a lower
     # bound, disclosed when some targets could not be valued.
     partial = (f"deck_edit:upgrade_delta_partial:{unknown}",) if unknown else ()
-    return DeckEditOpportunity("upgrade", best_id, best_value, partial)
+    details = (gap for gap in unknown_gaps if gap != "deck_edit:upgrade_delta_unknown")
+    gaps = tuple(dict.fromkeys((*partial, *scored_gaps, *details)))
+    return DeckEditOpportunity("upgrade", best.target_id, best.value, gaps, best.contextual)
 
 
 def _removal_value(
@@ -236,6 +316,8 @@ def score_deck_effect(
     effect: ChoiceEffect,
     world: WorldState,
     repository: RelationalRepository,
+    *,
+    upgrades: DeckUpgradeValuer,
 ) -> None:
     if effect.certainty != "exact":
         draft.gap(f"deck_edit:{effect.kind}:uncertain")
@@ -248,11 +330,11 @@ def score_deck_effect(
             return
     if effect.kind == "upgrade_card":
         opportunity = (
-            best_upgrade_opportunity(world, repository, draft.candidate.payload.get("deck_edit_targets"))
+            best_upgrade_opportunity(world, draft.candidate.payload.get("deck_edit_targets"), upgrades)
             if effect.target_mode == "choose"
-            else _specific_upgrade(effect, repository)
+            else _specific_upgrade(effect, draft.candidate.payload.get("upgrades", 0), upgrades)
         )
-        _apply_opportunity(draft, opportunity)
+        _apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
     elif effect.kind == "remove_card":
         opportunity = (
             best_remove_opportunity(world, repository, draft.candidate.payload.get("deck_edit_targets"))
@@ -260,7 +342,7 @@ def score_deck_effect(
             else _specific_removal(effect, world, repository,
                                    upgrades=draft.candidate.payload.get("upgrades"))
         )
-        _apply_opportunity(draft, opportunity)
+        _apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
     elif effect.kind == "add_card":
         if not effect.entity_id:
             draft.gap("deck_edit:add_card_target_missing")
@@ -287,7 +369,8 @@ def score_deck_effect(
 
 def _specific_upgrade(
     effect: ChoiceEffect,
-    repository: RelationalRepository,
+    upgrades: int,
+    valuer: DeckUpgradeValuer,
 ) -> DeckEditOpportunity:
     if not effect.entity_id:
         return DeckEditOpportunity(
@@ -296,23 +379,7 @@ def _specific_upgrade(
             None,
             ("deck_edit:upgrade_target_missing",),
         )
-    card = repository.find_card(effect.entity_id)
-    if card is None:
-        return DeckEditOpportunity(
-            "upgrade",
-            None,
-            None,
-            (f"unknown_card:{effect.entity_id}",),
-        )
-    value = _upgrade_value(card)
-    if value is None:
-        return DeckEditOpportunity(
-            "upgrade",
-            None,
-            None,
-            ("deck_edit:upgrade_delta_unknown",),
-        )
-    return DeckEditOpportunity("upgrade", effect.entity_id, value)
+    return valuer.value(effect.entity_id, upgrades)
 
 
 def _specific_removal(
@@ -367,27 +434,41 @@ def _unvalued_upgrades(gaps: tuple[str, ...]) -> int:
 def _apply_opportunity(
     draft: AssessmentDraft,
     opportunity: DeckEditOpportunity,
+    policy: DeckFitnessPolicy,
+    *,
+    choose: bool,
 ) -> None:
     if opportunity.value is None:
         for gap in opportunity.data_gaps:
             draft.gap(gap)
         return
     for gap in opportunity.data_gaps:
-        draft.gap(gap, blocking=False)   # a lower bound: still scored
+        draft.gap(gap, blocking=False)
+    name = policy._card_name(opportunity.target_id) if opportunity.target_id else ""
     if opportunity.operation == "upgrade":
         unvalued = _unvalued_upgrades(opportunity.data_gaps)
-        draft.add(
-            "deck_upgrade_opportunity",
-            opportunity.value,
-            # With unvalued cards the best target is not known, only a bound.
-            f"可估值的升级中最好的是 {opportunity.target_id}，另有 {unvalued} 张牌的升级未估值，"
-            "锻造至少值这么多。" if unvalued else f"当前最佳升级目标为 {opportunity.target_id}。",
-            "long_term_growth",
-        )
+        if unvalued:
+            message = f"可估值的升级中最好的是 {name}，另有 {unvalued} 张牌的升级未估值。"
+        elif choose and not opportunity.data_gaps:
+            message = f"当前最佳升级目标为 {name}。"
+        elif choose:
+            message = f"按已计入的效果估值，{name} 的升级收益最高。"
+        else:
+            message = f"计入 {name} 的升级收益。"
+        args = ("deck_upgrade_opportunity", opportunity.value, message, "long_term_growth")
+        if opportunity.contextual:
+            draft.factors.append(factor(*args))
+        else:
+            draft.add(*args)
+        if opportunity.data_gaps:
+            draft.add(
+                "unmodeled_mechanic", 0.0,
+                "部分信息尚未计入评分，分数只反映已计入的部分。", "data_completeness",
+            )
     else:
         draft.add(
             "deck_remove_opportunity",
             opportunity.value,
-            f"当前最佳移除目标为 {opportunity.target_id}。",
+            f"当前最佳移除目标为 {name}。" if choose else f"计入移除 {name} 的收益。",
             "deck_burden",
         )

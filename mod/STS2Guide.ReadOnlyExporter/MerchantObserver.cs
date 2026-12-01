@@ -1,3 +1,4 @@
+using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Logging;
@@ -8,6 +9,10 @@ namespace STS2Guide.ReadOnlyExporter;
 internal static class MerchantObserver
 {
     private static readonly object Gate = new();
+    private static readonly Dictionary<
+        NMerchantInventory,
+        Dictionary<MerchantEntry, string>
+    > Sessions = new(ReferenceEqualityComparer.Instance);
     private static NMerchantInventory? _owner;
 
     internal static void TryObserve(NMerchantInventory owner)
@@ -26,7 +31,8 @@ internal static class MerchantObserver
             RunStateReader.Observe(owner.Inventory.Player);
             if (!TryBuildCandidates(
                 owner.Inventory,
-                out var candidates
+                out var candidates,
+                out var byEntry
             ))
             {
                 GenericAdviceController.Hide(owner);
@@ -49,6 +55,7 @@ internal static class MerchantObserver
                 return;
             }
             _owner = owner;
+            Sessions[owner] = byEntry;
             GenericAdviceController.Show(
                 owner,
                 pending,
@@ -82,6 +89,7 @@ internal static class MerchantObserver
         {
             StateEventWriter.EmitGenericOwnerClosed(owner);
             GenericAdviceController.Hide(owner);
+            Sessions.Remove(owner);
             if (ReferenceEquals(owner, _owner))
             {
                 _owner = null;
@@ -89,11 +97,56 @@ internal static class MerchantObserver
         }
     }
 
+    internal static IReadOnlyList<InPlaceBadgeTarget> ResolveBadges(
+        NMerchantInventory owner,
+        IReadOnlyDictionary<string, GenericCandidateAdvice> adviceById,
+        double? leaveScore)
+    {
+        lock (Gate)
+        {
+            if (!owner.IsOpen
+                || !Sessions.TryGetValue(owner, out var byEntry))
+            {
+                return [];
+            }
+            var targets = new List<InPlaceBadgeTarget>();
+            foreach (var slot in owner.GetAllSlots())
+            {
+                if (!GodotObject.IsInstanceValid(slot)
+                    || !slot.IsVisibleInTree()
+                    || slot.Entry is null
+                    || !slot.Entry.IsStocked
+                    || !slot.Entry.EnoughGold)
+                {
+                    continue;
+                }
+                if (!byEntry.TryGetValue(slot.Entry, out var candidateId)
+                    || !adviceById.TryGetValue(candidateId, out var advice)
+                    || !advice.Eligible)
+                {
+                    continue;
+                }
+                targets.Add(new InPlaceBadgeTarget(
+                    slot,
+                    slot.Hitbox,
+                    advice.Score,
+                    advice.Recommended,
+                    leaveScore
+                ));
+            }
+            return targets;
+        }
+    }
+
     private static bool TryBuildCandidates(
         MerchantInventory inventory,
-        out List<DecisionCandidateEnvelope> candidates)
+        out List<DecisionCandidateEnvelope> candidates,
+        out Dictionary<MerchantEntry, string> byEntry)
     {
         candidates = [];
+        byEntry = new Dictionary<MerchantEntry, string>(
+            ReferenceEqualityComparer.Instance
+        );
         var entries = inventory.AllEntries.ToList();
         for (var index = 0; index < entries.Count; index++)
         {
@@ -110,9 +163,11 @@ internal static class MerchantObserver
                     + "an entry did not expose a supported public model."
                 );
                 candidates = [];
+                byEntry = [];
                 return false;
             }
             candidates.Add(candidate);
+            byEntry[entry] = candidate.CandidateId;
         }
         candidates.Add(new DecisionCandidateEnvelope
         {

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Godot;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 
 namespace STS2Guide.ReadOnlyExporter;
 
@@ -14,9 +16,11 @@ internal static class GenericAdviceController
     private static Control? _owner;
     private static Godot.Timer? _timer;
     private static PendingDecisionView? _pending;
+    private static IReadOnlyDictionary<string, GenericCandidateAdvice>? _lastAdviceById;
     private static ContextDrawerHandle _drawer;
     private static long _lastWriteTicks;
     private static readonly BackendLiveness Backend = new();
+    private static readonly InPlaceScoreBadges Badges = new();
 
     internal static void Show(
         Control owner,
@@ -61,10 +65,7 @@ internal static class GenericAdviceController
                 owner,
                 null,
                 title,
-                pending.Candidates
-                    .OrderBy(candidate => candidate.DisplayIndex)
-                    .Select(candidate => candidate.Label)
-                    .ToList()
+                WaitingPlan(pending).DefaultRows.Select(row => row.Caption).ToList()
             );
             if (!_drawer.IsValid)
             {
@@ -101,13 +102,7 @@ internal static class GenericAdviceController
         PendingDecisionView next)
         => current.DecisionId == next.DecisionId
             && current.EventType == next.EventType
-            && current.Candidates.Count == next.Candidates.Count
-            && current.Candidates.Zip(next.Candidates).All(pair =>
-                pair.First.CandidateId == pair.Second.CandidateId
-                && pair.First.Label == pair.Second.Label
-                && pair.First.DisplayIndex == pair.Second.DisplayIndex
-                && pair.First.Eligible == pair.Second.Eligible
-            );
+            && current.Candidates.SequenceEqual(next.Candidates);
 
     private static void HideInternal()
     {
@@ -122,9 +117,11 @@ internal static class GenericAdviceController
             _timer.QueueFree();
         }
         ContextDrawer.Hide(_drawer);
+        Badges.Hide();
         _owner = null;
         _timer = null;
         _pending = null;
+        _lastAdviceById = null;
         _drawer = default;
         _lastWriteTicks = 0;
     }
@@ -171,11 +168,17 @@ internal static class GenericAdviceController
             }
             if (ticks == _lastWriteTicks)
             {
+                SyncBadges();
                 return;
             }
             try
             {
-                var result = AdviceFileReader.Read(path, root => ReadMatchingRows(root, _pending));
+                IReadOnlyDictionary<string, GenericCandidateAdvice>? adviceById = null;
+                DrawerRowPlan plan = default;
+                var result = AdviceFileReader.Read(
+                    path,
+                    root => ReadMatchingRows(root, _pending, out adviceById, out plan)
+                );
                 var rows = result.Value;
                 if (rows is null)
                 {
@@ -183,7 +186,9 @@ internal static class GenericAdviceController
                     Invalidate(result.Availability);
                     return;
                 }
-                ContextDrawer.Render(_drawer, rows, result.Availability);
+                _lastAdviceById = adviceById;
+                ContextDrawer.Render(_drawer, plan.AllRows, result.Availability, plan.CollapsedRows);
+                SyncBadges();
                 _lastWriteTicks = ticks;
             }
             catch (Exception exception)
@@ -200,8 +205,12 @@ internal static class GenericAdviceController
 
     private static IReadOnlyList<ContextDrawerRow>? ReadMatchingRows(
         JsonElement root,
-        PendingDecisionView pending)
+        PendingDecisionView pending,
+        out IReadOnlyDictionary<string, GenericCandidateAdvice>? adviceById,
+        out DrawerRowPlan plan)
     {
+        adviceById = null;
+        plan = default;
         if (!AdviceCompatibilityReader.MatchesCurrentRuntime(root)
             || !StringEquals(root, "run_id", pending.RunId)
             || !StringEquals(root, "event_id", pending.EventId)
@@ -271,6 +280,10 @@ internal static class GenericAdviceController
         }
         var rows = new ContextDrawerRow[expected.Count];
         var matched = new bool[expected.Count];
+        var matchedAdvice = new Dictionary<string, GenericCandidateAdvice>(
+            expected.Count,
+            StringComparer.Ordinal
+        );
         foreach (var candidate in candidates.EnumerateArray())
         {
             if (!StringProperty(
@@ -287,6 +300,7 @@ internal static class GenericAdviceController
                 || index >= expected.Count
                 || matched[index]
                 || expected[index].CandidateId != candidateId
+                || !StringEquals(candidate, "label", expected[index].WireLabel ?? expected[index].Label)
                 || !BoolEquals(
                     candidate,
                     "eligible",
@@ -325,6 +339,12 @@ internal static class GenericAdviceController
                 isRecommended,
                 AdviceReasonReader.Read(candidate)
             );
+            matchedAdvice[candidateId] = new GenericCandidateAdvice(
+                candidateId,
+                score,
+                isRecommended,
+                expected[index].Eligible
+            );
             matched[index] = true;
         }
         if (matched.Any(value => !value)
@@ -338,7 +358,9 @@ internal static class GenericAdviceController
         {
             return null;
         }
-        return rows;
+        plan = GenericAdviceRows.BuildPlan(pending.EventType, expected, rows);
+        adviceById = matchedAdvice;
+        return plan.AllRows;
     }
 
     private static void Invalidate(AdviceAvailability availability = AdviceAvailability.Waiting)
@@ -347,17 +369,42 @@ internal static class GenericAdviceController
         {
             return;
         }
-        ContextDrawer.Render(
-            _drawer,
-            _pending.Candidates
-                .OrderBy(candidate => candidate.DisplayIndex)
-                .Select(candidate => new ContextDrawerRow(
-                    candidate.Label,
-                    null,
-                    false
-                ))
-                .ToList(), availability
-        );
+        _lastAdviceById = null;
+        Badges.Clear();
+        var plan = WaitingPlan(_pending);
+        ContextDrawer.Render(_drawer, plan.AllRows, availability, plan.CollapsedRows);
+    }
+
+    private static DrawerRowPlan WaitingPlan(PendingDecisionView pending)
+    {
+        var candidates = pending.Candidates.OrderBy(candidate => candidate.DisplayIndex).ToList();
+        var rows = candidates.Select(candidate => new ContextDrawerRow(candidate.Label, null, false)).ToList();
+        return GenericAdviceRows.BuildPlan(pending.EventType, candidates, rows);
+    }
+
+    private static void SyncBadges()
+    {
+        if (_owner is null || _pending is null || _lastAdviceById is null)
+        {
+            Badges.Clear();
+            return;
+        }
+        if (_pending.EventType == "merchant" && _owner is NMerchantInventory merchantOwner)
+        {
+            double? leaveScore = _lastAdviceById.TryGetValue("leave", out var leaveAdvice)
+                ? leaveAdvice.Score
+                : null;
+            var targets = MerchantObserver.ResolveBadges(merchantOwner, _lastAdviceById, leaveScore);
+            Badges.Sync(merchantOwner, targets);
+            return;
+        }
+        if (_pending.EventType == "deck_edit" && _owner is NCardGridSelectionScreen gridOwner)
+        {
+            var (targets, clipControl) = DeckEditObserver.ResolveBadges(gridOwner, _lastAdviceById);
+            Badges.Sync(gridOwner, targets, clipControl);
+            return;
+        }
+        Badges.Clear();
     }
 
     private static bool IsGenericEvent(string eventType)

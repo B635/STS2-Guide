@@ -6,7 +6,8 @@ from advisor.choice_effects import (
     ChoiceEffect,
     finalize_recommendation,
 )
-from advisor.deck_edit_value import score_deck_effect
+from advisor.deck_edit_value import DeckUpgradeValuer, score_deck_effect
+from advisor.deck_fitness import DeckFitnessPolicy
 from advisor.decision_core import DecisionRequest, Recommendation
 from storage.relational import RelationalRepository
 from advisor.versions import DECK_EDIT_POLICY_VERSION
@@ -21,9 +22,11 @@ class DeckEditPolicy:
     decision_type = DECK_EDIT
 
     def __init__(self, repository: RelationalRepository,
-                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES):
+                 preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES,
+                 fitness_policy: DeckFitnessPolicy | None = None):
         self.repository = repository
         self.preferences = preferences
+        self.fitness_policy = fitness_policy or DeckFitnessPolicy(repository, preferences)
 
     def recommend(self, request: DecisionRequest) -> Recommendation:
         if request.decision_type != self.decision_type:
@@ -36,6 +39,7 @@ class DeckEditPolicy:
             == "deck_edit"
         }
         operation_mismatch = len(operations) > 1
+        upgrade_valuer = DeckUpgradeValuer(request, self.fitness_policy)
         drafts: list[AssessmentDraft] = []
         for candidate in request.candidates:
             draft = AssessmentDraft(candidate, preferences=self.preferences)
@@ -79,15 +83,12 @@ class DeckEditPolicy:
             if type(upgrades) is not int or not 0 <= upgrades <= 9:
                 draft.gap("deck_edit:target_upgrades_unknown")
                 continue
-            if self.repository.find_card(entity_id) is None:
+            if operation != "upgrade" and self.repository.find_card(entity_id) is None:
                 draft.gap(f"unknown_card:{entity_id}")
                 continue
-            if not any(entry.card == entity_id and entry.upgrades == upgrades
+            if operation != "upgrade" and not any(entry.card == entity_id and entry.upgrades == upgrades
                        for entry in request.world.deck):
                 draft.gap("deck_edit:targets_state_mismatch")
-                continue
-            if operation == "upgrade" and upgrades > 0:
-                draft.gap("deck_edit:repeat_upgrade_unmodeled")
                 continue
             score_deck_effect(
                 draft,
@@ -101,6 +102,7 @@ class DeckEditPolicy:
                 ),
                 request.world,
                 self.repository,
+                upgrades=upgrade_valuer,
             )
         return finalize_recommendation(
             request,
