@@ -3290,4 +3290,3 @@ internal sealed record PendingDecisionOptionView(
     string? Affliction,
     int? AfflictionAmount
 );
-

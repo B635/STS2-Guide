@@ -12,11 +12,11 @@
   "compatibility": {
     "status": "compatible",
     "manifest_version": 2,
-    "release_fingerprint": "1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978",
+    "release_fingerprint": "ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b",
     "guide_version": "0.3.16-alpha.0",
     "state_event_schema_version": 9,
     "producer_id": "STS2GuideReadOnlyExporter",
-    "producer_version": "0.3.17",
+    "producer_version": "0.3.18",
     "game_version": "0.114.0",
     "game_assembly_sha256": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
     "capability": "route_choice",

@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
-  "release_fingerprint": "1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978",
+  "release_fingerprint": "ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b",
   "status": "enabled",
   "guide": {
-    "version": "0.3.17-alpha.0"
+    "version": "0.3.18-alpha.0"
   },
   "game": {
     "version": "0.114.0",
@@ -11,7 +11,7 @@
   },
   "mod": {
     "id": "STS2GuideReadOnlyExporter",
-    "version": "0.3.17",
+    "version": "0.3.18",
     "producer": "sts2-guide-readonly-mod"
   },
   "protocol": {
@@ -26,14 +26,14 @@
     "community_scores_sha256": "37d7975a8a85cf00b6b37a28bbac892ab1cf0863cd252f085dff83258e0f524f"
   },
   "policy": {
-    "bundle_version": "extended-decision-policy-v10",
+    "bundle_version": "extended-decision-policy-v11",
     "card_reward_version": "card_reward:deck_fitness_3",
     "route_version": "route:mode_aware_risk_v4",
     "merchant_version": "merchant_deck_fitness_v7",
-    "campfire_version": "campfire_structured_v5",
+    "campfire_version": "campfire_structured_v6",
     "neow_version": "neow_relic_choice_v6",
-    "event_version": "event_structured_allowlist_v5",
-    "deck_edit_version": "deck_edit:structured_targets_v4"
+    "event_version": "event_structured_allowlist_v6",
+    "deck_edit_version": "deck_edit:structured_targets_v5"
   },
   "capabilities": {
     "card_reward": "enabled",

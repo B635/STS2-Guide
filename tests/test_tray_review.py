@@ -35,6 +35,19 @@ from storage.release_database import build_release_database
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV_RUN_SHOP = ROOT / "coach" / "eval" / "runs" / "dev" / "1773034032.run"
+# The campfire policy recommends healing at both rests. The player healed at
+# F16 and upgraded at F32, which is a Tier-2 disagreement.
+DEV_RUN_SHOP_DISAGREEMENTS = (
+    ("1", "F14-card"),
+    ("1", "F08-card"),
+    ("1", "F06-card"),
+    ("2", "F02-card"),
+    ("2", "F12-card"),
+    ("2", "F32-rest"),
+)
+DISAGREEMENT_CARD = re.compile(
+    r'<article class="decision-card card-tier([12])" id="decision-([^"]+)"'
+)
 DEV_RUN_ONE_CARD = ROOT / "coach" / "eval" / "runs" / "dev" / "1773317604.run"
 DEV_RUN_WIN = ROOT / "coach" / "eval" / "runs" / "dev" / "1772816067.run"
 UNSCORED_SHOP_RUN = ROOT / "coach" / "eval" / "runs" / "test" / "1791474137.run"
@@ -150,8 +163,7 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         self.assertIn("<circle", doc)
 
         # Tier-1 & Tier-2 disagreement cards + deterministic what_if probes.
-        for fid in ("F14-card", "F08-card", "F06-card", "F02-card", "F12-card", "F16-rest"):
-            self.assertIn(f'id="decision-{fid}"', doc)
+        self.assertCountEqual(DISAGREEMENT_CARD.findall(doc), DEV_RUN_SHOP_DISAGREEMENTS)
         self.assertGreaterEqual(doc.count('class="subblock whatif-box"'), 3)
 
         # Faithful shop display: F15-shop bought removal only while engine top is OFFERING (祭品).
@@ -513,8 +525,9 @@ class PostRunReviewServiceTests(unittest.TestCase):
             self.assertIn("祭品", html_text)
             self.assertIn("耸肩无视", html_text)
             self.assertIn("燃烧之血", html_text)
-            for fid in ("F14-card", "F08-card", "F06-card", "F02-card", "F12-card", "F16-rest"):
-                self.assertIn(f'id="decision-{fid}"', html_text)
+            self.assertCountEqual(
+                DISAGREEMENT_CARD.findall(html_text), DEV_RUN_SHOP_DISAGREEMENTS
+            )
 
     def test_frozen_meipass_fallback_resolves_template_db_and_combat_calibration(self):
         with tempfile.TemporaryDirectory() as tempdir:

@@ -1,6 +1,6 @@
 # STS2 Guide 当前实现状态
 
-> 更新时间：2026-11-30
+> 更新时间：2026-12-02
 >
 > 产品依据：[`product-spec.md`](product-spec.md)
 >
@@ -8,7 +8,18 @@
 
 ## 当前结论
 
-**当前候选 `0.3.17-alpha.0` / Mod `0.3.17` / 游戏 `v0.114.0`（`sts2.dll` SHA-256 `ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d`）。** 已生成发行 SQLite 和 Mod DLL。完整安装包、PCK、安装态及 Steam 局内验收仍待完成。
+**当前候选 `0.3.18-alpha.0` / Mod `0.3.18` / 游戏 `v0.114.0`（`sts2.dll` SHA-256 `ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d`）。** 已重建发行 SQLite 并编译 Mod DLL。兼容清单启用全部 7 类局内决策，供候选包真机验收。
+
+- **实机反馈修复**：选牌显示本地化牌名，升级和移除理由显示牌名。升级估值使用牌组适合度差值，部分估值和未知候选有明确提示。
+- **混合模式界面**：商店及牌组编辑在原生候选旁显示分数，抽屉展示前五项及理由。牌组编辑合并重复牌展示行，候选校验仍逐实例执行。
+- **动态篝火推荐**：基于有效回血、前方沿地图边可达的精英与首领、路线偏好以及合法目标中最佳单张升级的估值，比较休息、锻造与其他动作。
+- **发行身份**：`snapshot_id` 为 `knowledge-85ffa4aa4754b20d-facts-79d3e0bc1a9272e9-params-04c428da318425c3`，`release_fingerprint` 为 `ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b`。已用发行 SQLite 元数据重算并与兼容清单、Mod 和六份协议示例核对。
+- **自动验证**：Mod 使用本机 `v0.114.0` 程序集编译，`--no-restore -p:GodotExePath=` 返回 **0 警告、0 错误**。10 个定向 Python 套件 **153/153 通过**，包括调用真实程序集的 C# 行为测试。
+- **待验收**：Godot 抽屉布局测试、PCK 与安装包构建及审计、安装校验和 Steam 局内真机回归。
+
+### 历史发行与验收记录
+
+**2026-11-30：候选 `0.3.17-alpha.0` / Mod `0.3.17` / 游戏 `v0.114.0`。** 此版本的发行 SQLite 与 Mod DLL 已生成，以下验证证据属于该候选。
 
 - **全 7 类局内决策开启与版本集成**：`packaging/compatibility.json` 中的 `card_reward`、`route_choice`、`merchant`、`rest_site`、`neow_choice`、`event_choice`、`deck_edit` 均为 `enabled`，供候选安装包的真机验收。已同步 Mod 生产者和六份协议示例，并校验编译 DLL 的内嵌清单与发行 SQLite 元数据。
 - **发行身份**：`snapshot_id` 为 `knowledge-85ffa4aa4754b20d-facts-79d3e0bc1a9272e9-params-04c428da318425c3`，`release_fingerprint` 为 `1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978`。按 `build/release/sts2-guide-template.db` 的元数据重算得到相同结果。
@@ -21,8 +32,6 @@
   - 全量 Python `unittest discover -s tests -v` 运行 943 项，耗时 185.460 秒，942 项通过。唯一错误为 `test_drawer_layout` 无权读取配置中的 Godot Mono 可执行文件（`WinError 5`）。`test_mod_behavior` 调用的 C# 行为测试通过。
   - 在本次运行的环境中通过 `STS2_TEST_GODOT_PATH` 将 Godot Mono 标记为不可用后，复跑完整发现流程。耗时 180.113 秒，942 项通过，1 项按测试现有分支跳过，无失败或错误。
 - **待验收**：在可访问 Godot Mono 的环境完成抽屉布局测试及安装包构建和审计。候选包安装后，由用户在 Steam 局内验证全部 7 类决策。
-
-### 历史发行与验收记录
 
 **2026-11-26：开发分支 `feature/v0113`（`0.3.16-alpha.0` / Mod `0.3.16` / 游戏 `0.113.1`，[TASK-029](tasks/TASK-029-game-v0113/README.md)）——仅源码与自动验证，未完成安装真机，已被 `0.3.17-alpha.0` / `v0.114.0` 覆盖。**
 

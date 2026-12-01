@@ -2,7 +2,7 @@
   "schema_version": 2,
   "session_id": "1234567890abcdef1234567890abcdef",
   "heartbeat_sequence": 2,
-  "release_fingerprint": "1d62cb5b628c7ab5807bf5d7f6713be6b23f8bca5c0e74ab50cad8aaa864c978",
+  "release_fingerprint": "ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b",
   "state": "RUNNING",
   "game_running": true,
   "worker_running": true,
