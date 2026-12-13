@@ -35,7 +35,7 @@ SUPPORTED_EFFECTS = frozenset({
     "exhaust_self", "exhaust_other", "discard", "gain_stars",
     "channel_orb", "evoke_orb", "orb_slots", "orb_passive", "summon", "kill_osty",
     "doom_kill", "enemy_strength_down", "forge", "generate", "upgrade_cards",
-    "arrow_slots", "dislodge_arrow",
+    "arrow_slots", "dislodge_arrow", "top_deck", "tutor",
 })
 SELF_POWERS = {
     "Strength": "strength", "Dexterity": "dexterity", "Vigor": "vigor", "Focus": "focus",
@@ -48,7 +48,7 @@ ENEMY_POWERS = {
     "Vulnerable": "vulnerable", "Weak": "weak", "Poison": "poison", "Doom": "doom",
     "DislikeYou": "dislike_you",
 }
-DAMAGE_TARGETS = frozenset({"single", "all", "random", "attacker", "evoke_targets"})
+DAMAGE_TARGETS = frozenset({"single", "all", "random", "attacker", "evoke_targets", "debuffed enemy"})
 EFFECT_KEYS = frozenset({
     "kind", "amount", "upgrade", "hits", "target", "power", "count", "choice", "per_x", "orb", "scope",
     # With ``per_x``: the upgraded card counts X + this (Tempest, Malaise).
@@ -57,10 +57,12 @@ EFFECT_KEYS = frozenset({
     "source", "aim_multiplier", "aim_multiplier_upgrade", "owner_only", "times", "multiply_if",
     # enemy_strength_down: until the enemy's turn ends, or for the combat.
     "lasting",
-    # Power facts scale an effect by the stacks applied; ``unpowered`` only
-    # says Strength/Dexterity do not apply, which the engine never adds to
-    # mechanic effects anyway.
-    "amount_per_stack", "unpowered", "hits_upgrade", "hits_x",
+    # Power facts scale an effect by the stacks applied; ``powered: false`` and
+    # ``unpowered: true`` mark ValueProp.Unpowered effects (no Strength/Vigor/
+    # Vulnerable/Weak on damage; no Dexterity/Stretch/Frail on block).
+    "amount_per_stack", "unpowered", "powered", "hits_upgrade", "hits_x",
+    # Follow-up effect whose amount equals prior damage dealt by the same card.
+    "amount_from",
     # generate: a named card a relic/power mechanic creates (resolved profile).
     "profile", "destination",
     # Enemy block is not modeled, so "cannot be blocked" changes nothing here.
@@ -71,6 +73,7 @@ EFFECT_KEYS = frozenset({
     # Timing notes that do not change per-turn expectations.
     "deferred_to", "timing",
 })
+AMOUNT_FROM_KINDS = frozenset({"apply_power", "block", "heal", "damage", "hp_loss", "forge"})
 # Game-state quantities an amount may scale with, estimated per play.
 SCALE_SOURCES = frozenset({
     "exhaust_pile", "block", "enemy_vulnerable", "strength", "strike_cards",
@@ -98,6 +101,7 @@ EFFECT_CONDITIONS = frozenset({
     "card_exhausted_this_turn", "target_alive", "osty_alive",
     "target_impaled", "target_impaled_at_play_start", "has_arrow", "shot_succeeded",
     "melody_played_this_turn", "melodies_this_turn_at_least",
+    "target_intends_attack",
 })
 NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "aim_multiplier_upgrade", "times")
 # Effects that act on a set of cards and may restrict it with ``filter``
@@ -129,6 +133,7 @@ SUPPORTED_WHEN = frozenset({
     "card_discarded", "shuffle", "damage_received", "enemy_died", "block_gained",
     "card_drawn", "damage_dealt", "orb_evoked",
     "arrow_shot", "arrow_impaled", "arrow_dislodged",
+    "card_generated", "power_applied",
 })
 SUPPORTED_CONDITIONS = frozenset({
     "no_block", "per_card_in_hand", "hand_empty", "block_at_least",
@@ -265,6 +270,7 @@ class RelicProfile:
     relic_id: str
     category: str
     mechanics: tuple
+    powers: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -294,7 +300,11 @@ class _Totals:
     single: float = 0.0
     all: float = 0.0
     random: float = 0.0
+    unpowered_single: float = 0.0
+    unpowered_all: float = 0.0
+    unpowered_random: float = 0.0
     block: float = 0.0
+    unpowered_block: float = 0.0
     draw: float = 0.0
     energy: float = 0.0
     stars: float = 0.0
@@ -310,6 +320,9 @@ class _Totals:
     dislike_you: float = 0.0       # Fool DislikeYou enemy debuff (+1%/stack on arrow damage)
     arrow_slots: float = 0.0       # extra combat arrow slots (Quiver)
     dislodges: float = 0.0         # explicit dislodge_arrow returns per turn
+    owner_hits: float = 0.0
+    non_arrow_hits: float = 0.0
+    pet_hits: float = 0.0
     arrow_damage: float = 0.0      # powered arrow base damage per turn (for DislikeYou)
     arrow_aim_hits: float = 0.0    # resolved arrow hits * aim_multiplier per turn (for Aim)
     max_turn_extra: float = 0.0    # flexible single-turn peak energy gain (support bound)
@@ -357,7 +370,20 @@ class _Totals:
     upgraded_held: float = 0.0
     upgrades: float = 0.0
     upgrades_discard: float = 0.0
+    enemy_power_applied: Dict[str, float] = field(default_factory=dict)
+    enemy_debuff_applied: float = 0.0
+    enemy_temp_debuff_applied: float = 0.0
+    event_enemy_power_applied: Dict[str, float] = field(default_factory=dict)
+    event_enemy_debuff_applied: float = 0.0
+    event_enemy_temp_debuff_applied: float = 0.0
     gaps: List[str] = field(default_factory=list)
+
+
+def _is_unpowered_damage(effect: Mapping) -> bool:
+    """Whether a damage effect is ValueProp.Unpowered (ignores Strength/Vigor/
+    Vulnerable/Weak and damage modifiers)."""
+
+    return effect.get("powered") is False or bool(effect.get("unpowered"))
 
 
 def effect_unsupported(effect: object) -> Optional[str]:
@@ -392,6 +418,12 @@ def effect_unsupported(effect: object) -> Optional[str]:
             return f"effect_value:{key}"
     if "owner_only" in effect and kind != "dislodge_arrow":
         return "effect_key:owner_only"
+    if "powered" in effect and (kind != "damage" or not isinstance(effect.get("powered"), bool)):
+        return "effect_key:powered"
+    if "amount_from" in effect and (
+        effect.get("amount_from") != "damage_dealt" or kind not in AMOUNT_FROM_KINDS
+    ):
+        return "effect_key:amount_from"
     if ("aim_multiplier" in effect or "aim_multiplier_upgrade" in effect) and (
         kind != "damage" or effect.get("source") != "arrow"
     ):
@@ -429,6 +461,8 @@ def effect_unsupported(effect: object) -> Optional[str]:
                 tags = value if isinstance(value, list) else [value]
                 if not tags or any(t not in MELODY_TAGS for t in tags):
                     return f"condition:{key}"
+            if key == "target_intends_attack" and not isinstance(value, bool):
+                return f"condition:{key}"
     if kind == "damage" and (effect.get("target") or "single") not in DAMAGE_TARGETS:
         return f"effect_target:{effect.get('target')}"
     if kind in {"exhaust_other", "discard"} and effect.get("choice") not in {None, "random", "choose"} and not (
@@ -536,6 +570,7 @@ def effect_text_only(effect: Mapping) -> Optional[str]:
             scale_key = "count_scale"
         if text_key == "amount_text" and (
             effect.get("multiply_if")
+            or effect.get("amount_from") == "damage_dealt"
             or (effect.get("per_x") and effect.get("times") == "X")
         ):
             continue
@@ -738,6 +773,43 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
         if not isinstance(arrow_filter, Mapping) or set(arrow_filter) - {"owner_only", "from_arrow"}:
             return "filter:arrow"
         reason = None
+    elif when == "card_generated":
+        gen_filter = mechanic.get("filter") or {}
+        if not isinstance(gen_filter, Mapping):
+            return "filter:invalid"
+        extra_gen = set(gen_filter) - {"creator", "card_type", "card", "fight_kind"}
+        if extra_gen:
+            return f"filter:{sorted(extra_gen)[0]}"
+        if gen_filter.get("creator") not in {None, "owner"}:
+            return f"filter:creator:{gen_filter.get('creator')}"
+        for key in ("card_type", "card", "fight_kind"):
+            if key in gen_filter and not isinstance(gen_filter[key], str):
+                return f"filter_value:{key}"
+        reason = None
+    elif when == "power_applied":
+        pa_filter = mechanic.get("filter") or {}
+        if not isinstance(pa_filter, Mapping):
+            return "filter:invalid"
+        extra_pa = set(pa_filter) - {"applier", "power", "power_type", "target", "temporary", "fight_kind"}
+        if extra_pa:
+            return f"filter:{sorted(extra_pa)[0]}"
+        if pa_filter.get("applier") not in {None, "owner"}:
+            return f"filter:applier:{pa_filter.get('applier')}"
+        if "fight_kind" in pa_filter and not isinstance(pa_filter["fight_kind"], str):
+            return "filter_value:fight_kind"
+        if "power" in pa_filter:
+            if pa_filter["power"] not in ENEMY_POWERS or "power_type" in pa_filter:
+                return f"filter:power:{pa_filter['power']}"
+            if pa_filter.get("target") not in {None, "enemy"} or "temporary" in pa_filter:
+                return "filter:power_applied"
+        elif pa_filter.get("power_type") == "Debuff":
+            if pa_filter.get("target") not in {None, "enemy"}:
+                return f"filter:target:{pa_filter.get('target')}"
+            if pa_filter.get("temporary") not in {None, False}:
+                return f"filter:temporary:{pa_filter.get('temporary')}"
+        else:
+            return "filter:power_applied"
+        reason = None
     else:
         reason = _filter_unsupported(
             mechanic.get("filter"), when in {"card_played", "card_drawn"},
@@ -759,7 +831,7 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
         # filtered pick from hand would count as always finding a card.
         return "effect_filter:mechanic"
     if isinstance(effect, Mapping):
-        for dynamic_key in ("scale", "hits_scale", "count_scale", "multiply_if", "condition"):
+        for dynamic_key in ("scale", "hits_scale", "count_scale", "multiply_if", "condition", "amount_from"):
             if effect.get(dynamic_key):
                 return f"effect_{dynamic_key}:mechanic"
     return effect_unsupported(effect) or effect_text_only(effect)
@@ -926,6 +998,53 @@ def _move_to_hand(effect: Mapping, upgraded: bool) -> Optional[dict]:
     return {"kind": "draw", "amount": amount}
 
 
+def _move_to_draw_top(effect: Mapping, upgraded: bool) -> Optional[dict]:
+    """A chosen move of fixed count from discard or hand onto the top of the
+    draw pile (Cosmic Indifference, Headbutt, Wah Ki, Photon Cut, Glimmer,
+    Thinking Ahead). Unstructured or text-counted moves stay gaps."""
+
+    if set(k for k in effect if not k.endswith("_text")) - MOVE_TO_HAND_KEYS:
+        return None
+    if "count_text" in effect or "hits_text" in effect:
+        return None
+    destination = effect.get("destination") or effect.get("to")
+    origin = effect.get("from") or effect.get("source")
+    count = effect.get("count")
+    if destination != "draw" or effect.get("position") != "top" or origin not in {"discard", "hand"}:
+        return None
+    if effect.get("choice") != "choose":
+        return None
+    if isinstance(count, bool) or not isinstance(count, (int, float)) or count <= 0:
+        return None
+    amount = float(count) + (float(effect.get("count_upgrade") or 0.0) if upgraded else 0.0)
+    return {"kind": "top_deck", "scope": origin, "count": amount}
+
+
+def _filtered_draw_to_hand(effect: Mapping, upgraded: bool) -> Optional[dict]:
+    """A chosen move of fixed count matching one card_type or tag from the draw
+    pile into the hand (Locked In, Secret Technique, Secret Weapon)."""
+
+    if set(k for k in effect if not k.endswith("_text")) - (MOVE_TO_HAND_KEYS | {"filter"}):
+        return None
+    if effect_text_only(effect) or "count_text" in effect:
+        return None
+    destination = effect.get("destination") or effect.get("to")
+    origin = effect.get("from") or effect.get("source")
+    flt = effect.get("filter")
+    count = effect.get("count")
+    if destination != "hand" or origin != "draw" or effect.get("choice") != "choose":
+        return None
+    if isinstance(count, bool) or not isinstance(count, (int, float)) or count <= 0:
+        return None
+    if not isinstance(flt, Mapping) or len(flt) != 1:
+        return None
+    key, value = next(iter(flt.items()))
+    if key not in {"card_type", "tag"} or not isinstance(value, str):
+        return None
+    amount = float(count) + (float(effect.get("count_upgrade") or 0.0) if upgraded else 0.0)
+    return {"kind": "tutor", "scope": "draw", "count": amount, "filter": {key: value}}
+
+
 def _generated(
     repository: RelationalRepository,
     effect: Mapping,
@@ -1062,6 +1181,23 @@ def _upgrade_branch(effect: Mapping, upgraded: bool) -> dict:
     return branch
 
 
+def _choice_branch(effect: Mapping, upgraded: bool) -> Mapping:
+    """Resolve ``choice_upgraded`` on card-set / move effects (e.g. True Grit:
+    random unupgraded, choose upgraded)."""
+
+    if "choice_upgraded" not in effect or effect.get("kind") not in (CARD_SET_EFFECTS | {"move_card"}):
+        return effect
+    upgraded_choice = effect.get("choice_upgraded")
+    if not isinstance(upgraded_choice, str):
+        return effect
+    if effect.get("kind") in CARD_SET_EFFECTS and upgraded_choice not in {"random", "choose", "all"}:
+        return effect
+    branch = {k: v for k, v in effect.items() if k != "choice_upgraded"}
+    if upgraded:
+        branch["choice"] = upgraded_choice
+    return branch
+
+
 def card_profile(
     repository: RelationalRepository,
     card_id: str,
@@ -1092,6 +1228,8 @@ def card_profile(
             power_id = class_to_entity_id(str(effect["power"]))
             gaps.extend(_unknowable(repository.find_assembly_fact("powers", power_id), f"powers:{power_id}"))
     for effect in fact.get("effects") or ():
+        if isinstance(effect, Mapping):
+            effect = _choice_branch(effect, upgraded)
         weakened = _enemy_strength_down(repository, effect, upgraded) if isinstance(effect, Mapping) else None
         if weakened is not None:
             effects.append(weakened)
@@ -1106,7 +1244,11 @@ def card_profile(
             if back is not None:
                 returns = back
                 continue
-            moved = _move_to_hand(effect, upgraded)
+            moved = (
+                _move_to_hand(effect, upgraded)
+                or _move_to_draw_top(effect, upgraded)
+                or _filtered_draw_to_hand(effect, upgraded)
+            )
             if moved is not None:
                 effects.append(moved)
                 continue
@@ -1142,6 +1284,11 @@ def card_profile(
         reason = effect_unsupported({k: v for k, v in effect.items() if k != "count_upgrade"})
         if reason:
             gaps.append(f"card_effect_unsupported:{card_id}:{reason}")
+            continue
+        if effect.get("amount_from") == "damage_dealt" and not any(
+            e.get("kind") == "damage" for e in effects
+        ):
+            gaps.append(f"card_effect_unsupported:{card_id}:effect_key:amount_from")
             continue
         partial = effect_text_only(effect)
         if partial:
@@ -1285,7 +1432,7 @@ def relic_profile(
     fact = repository.find_assembly_fact("relics", relic_id)
     if fact is None or fact.get("status") != "converted":
         return None, (f"relic_fact_missing:{relic_id}",)
-    supported, gaps = [], list(_unknowable(fact, f"relics:{relic_id}"))
+    supported, relic_powers, gaps = [], [], list(_unknowable(fact, f"relics:{relic_id}"))
     for mechanic in fact.get("mechanics") or ():
         # SongBow (starter relic) uses AfterRoomEntered gated on CombatRoom
         # (all three combat room types), firing once on entering every fight.
@@ -1302,12 +1449,17 @@ def relic_profile(
             mechanic.get("when") == "combat_start" and set(mechanic) <= {"when", "effect"}
             and effect.get("kind") == "apply_power" and effect.get("target") == "self"
             and effect.get("power") not in SELF_POWERS
+            and not ({k for k in effect if not k.endswith("_text")} - POWER_EFFECT_KEYS)
         ):
             # A power held from the start of every fight (e.g. Bronze Scales'
-            # Thorns): its own mechanics apply for the whole combat.
+            # Thorns, or Gorget's Plating): its own mechanics apply over the fight.
             use, use_gaps = power_use(repository, str(effect["power"]), float(effect.get("amount") or 0.0))
             if use is not None and use.duration == "combat":
                 supported.extend(use.mechanics)
+                gaps.extend(use_gaps)
+                continue
+            if use is not None and use.duration == "turns_decrement" and use.mechanics:
+                relic_powers.append(use)
                 gaps.extend(use_gaps)
                 continue
         reason = unsupported_reason(mechanic)
@@ -1320,7 +1472,9 @@ def relic_profile(
         if isinstance(effect, Mapping) and effect.get("kind") == "apply_power" and effect.get("power"):
             power_id = class_to_entity_id(str(effect["power"]))
             gaps.extend(_unknowable(repository.find_assembly_fact("powers", power_id), f"powers:{power_id}"))
-    return RelicProfile(relic_id, str(fact.get("category") or ""), tuple(supported)), tuple(dict.fromkeys(gaps))
+    return RelicProfile(
+        relic_id, str(fact.get("category") or ""), tuple(supported), tuple(relic_powers),
+    ), tuple(dict.fromkeys(gaps))
 
 
 def _poisson_at_least(rate: float, k: int) -> float:
@@ -1394,7 +1548,11 @@ def _upgrades_in_fight(cards: Sequence[CardProfile], relics: Sequence[RelicProfi
         e for c in cards for g in c.generates for e in g.profile.effects
     ] + [
         m.get("effect") or {} for c in cards for use in c.powers for m in use.mechanics
-    ] + [m.get("effect") or {} for relic in relics for m in relic.mechanics]
+    ] + [
+        m.get("effect") or {} for relic in relics for m in relic.mechanics
+    ] + [
+        m.get("effect") or {} for relic in relics for use in relic.powers for m in use.mechanics
+    ]
     return any(e.get("kind") == "upgrade_cards" for e in effects)
 
 
@@ -1512,9 +1670,11 @@ class _Engine:
             self.virtual.append(self.blade)
         self.forge_bonus = 0.0
         self.mechanic_made: Dict[int, tuple] = {}
-        mechanic_sources = [m for relic in relics for m in relic.mechanics] + [
-            m for card in owners for use in card.powers for m in use.mechanics
-        ]
+        mechanic_sources = (
+            [m for relic in relics for m in relic.mechanics]
+            + [m for relic in relics for use in relic.powers for m in use.mechanics]
+            + [m for card in owners for use in card.powers for m in use.mechanics]
+        )
         for mechanic in mechanic_sources:
             effect = mechanic.get("effect") or {}
             if effect.get("kind") == "generate":
@@ -1548,8 +1708,28 @@ class _Engine:
         # source card (or _DUP_OWNER for extra identical copies) so single-turn
         # energy peaks deduplicate copies and in-fight upgrades.
         self.relic_mechanics = [(m, 1.0, None) for relic in relics for m in relic.mechanics]
+        turns = situation.fight_turns
+        for relic in relics:
+            for use in relic.powers:
+                for index, mechanic in enumerate(use.mechanics):
+                    follows_stacks = index < len(use.per_stack) and use.per_stack[index]
+                    if use.duration == "turns_decrement" and follows_stacks:
+                        mechanic = dict(mechanic)
+                        effect = dict(mechanic.get("effect") or {})
+                        effect["amount"] = _poison_dealt(float(effect.get("amount") or 0.0), turns) / turns
+                        mechanic["effect"] = effect
+                        weight = 1.0
+                    elif use.duration == "turns_decrement":
+                        weight = min(1.0, min(max(use.stacks, 1.0), turns) / turns)
+                    else:
+                        weight = 1.0
+                    self.relic_mechanics.append((mechanic, weight, None))
         self.estimates: Dict[str, float] = {}
         self.rates: Dict[int, float] = {}
+        self.mechanic_generated: Dict[int, float] = {}
+        self.prev_event_enemy_power_applied: Dict[str, float] = {}
+        self.prev_event_enemy_debuff_applied = 0.0
+        self.prev_event_enemy_temp_debuff_applied = 0.0
         self.x_value = 0.0
         self.card_x: Dict[int, float] = {}
         self.play_totals: Dict[str, float] = {"Attack": 0.0, "Skill": 0.0, "OstyAttack": 0.0}
@@ -1878,7 +2058,7 @@ class _Engine:
             if previous.status_exhausts > 0:
                 piled -= self._status_removed(previous, previous_plays, elapsed)
             size = self.size + piled
-            drawn = min(size, hand + (0.0 if no_draw else extra_draw))
+            drawn = max(1.0, min(size, hand + (0.0 if no_draw else extra_draw)))
             per_turn = min(1.0, drawn / size)
             self.per_turn = per_turn
             self.pass_size, self.pass_drawn = size, drawn
@@ -2065,11 +2245,9 @@ class _Engine:
                 n * plays[id(c)] for c, n in self.copies
                 if any(e.get("kind") == "damage" and e.get("source") == "arrow" for e in c.effects)
             )
-            non_arrow_hits = sum(
-                n * plays[id(c)] * self._hits(e, self.card_x.get(id(c)) if c.x_cost else None)
-                for c, n in self.copies for e in c.effects
-                if e.get("kind") == "damage" and e.get("source") not in {"arrow", "osty"}
-            )
+            # Conditional attacks (e.g. against an Impaled target) must
+            # actually land before they help recycle an arrow.
+            non_arrow_hits = previous.non_arrow_hits
             if arrow_slots > 0.0:
                 arrow_return_rate = non_arrow_hits / 3.0 + previous.dislodges
                 arrow_supply = arrow_slots / turns + arrow_return_rate
@@ -2099,16 +2277,37 @@ class _Engine:
             for card, copies in self.copies:
                 card_x = self.card_x.get(id(card)) if card.x_cost else None
                 pos_gain = neg_loss = 0.0
+                prior_damage = 0.0
+                prior_draw = 0.0
                 for effect in card.effects:
                     resolved, chance = self._resolve(effect, card, plays[id(card)])
-                    if (
-                        resolved.get("kind") == "damage"
-                        and resolved.get("source") == "arrow"
-                        and not ({"has_arrow", "shot_succeeded"} & set(effect.get("condition") or ()))
-                    ):
-                        chance *= self.arrow_avail
+                    if resolved.get("amount_from") == "damage_dealt":
+                        resolved = {**resolved, "amount": prior_damage}
+                    elif resolved.get("kind") == "top_deck" and resolved.get("scope") == "hand":
+                        avail = self.estimates["other_cards_in_hand"] + prior_draw
+                        resolved = {
+                            **resolved,
+                            "moved": _expected_taken(float(resolved.get("count") or 0.0), avail),
+                        }
+                    if resolved.get("kind") == "damage":
+                        chance *= self._source_availability(effect)
+                        if not _is_unpowered_damage(resolved):
+                            hits = plays[id(card)] * copies * chance * self._hits(resolved, card_x)
+                            if resolved.get("source") == "osty":
+                                totals.pet_hits += hits
+                            else:
+                                totals.owner_hits += hits
+                                if resolved.get("source") != "arrow":
+                                    totals.non_arrow_hits += hits
                     applied_times = plays[id(card)] * chance * copies
                     self._apply(totals, resolved, applied_times, card_x)
+                    if resolved.get("kind") == "damage":
+                        prior_damage += self._expected_effect_damage(resolved, card, card_x, chance)
+                    elif resolved.get("kind") in {"draw", "tutor"}:
+                        d_amt = float(resolved.get("amount") or 0.0)
+                        if card_x is not None and resolved.get("per_x"):
+                            d_amt *= card_x + float(resolved.get("x_bonus") or 0.0)
+                        prior_draw += max(0.0, d_amt) * chance
                     if resolved.get("kind") == "energy" and applied_times > 0.0:
                         amt = float(resolved.get("amount") or 0.0)
                         if card_x is not None and resolved.get("per_x"):
@@ -2266,6 +2465,67 @@ class _Engine:
         mean = self.estimates["hand_size"] * max(0, matching) / max(1.0, self.pass_size - 1.0)
         return _expected_taken(float(effect.get("count") or 0.0), mean)
 
+    def _draw_pile_takes(self, effect: Mapping, card: CardProfile) -> float:
+        """Cards a filtered move from the draw pile into the hand finds
+        (Locked In, Secret Technique, Secret Weapon). Zero when the deck has
+        no other matching cards."""
+
+        flt = effect.get("filter") or {}
+        if "card_type" in flt:
+            card_type = flt["card_type"]
+            matching = sum(1 for c in self.known if c.card_type == card_type)
+            if card.card_type == card_type and id(card) in self.known_set:
+                matching -= 1
+        elif "tag" in flt:
+            tag = flt["tag"]
+            matching = sum(1 for c in self.known if tag in c.tags)
+            if tag in card.tags and id(card) in self.known_set:
+                matching -= 1
+        else:
+            return 0.0
+        mean = self.estimates["draw_pile"] * max(0, matching) / max(1.0, self.pass_size - 1.0)
+        return _expected_taken(float(effect.get("count") or 0.0), mean)
+
+    def _expected_effect_damage(
+        self, resolved: Mapping, card: CardProfile, card_x: Optional[float], chance: float,
+    ) -> float:
+        """Expected effective damage one play of ``resolved`` deals (for a
+        follow-up effect with ``amount_from: damage_dealt`` such as Blight Strike)."""
+
+        amount = float(resolved.get("amount") or 0.0)
+        if card_x is not None and resolved.get("per_x"):
+            amount *= card_x + float(resolved.get("x_bonus") or 0.0)
+        hits = self._hits(resolved, card_x)
+        targets = (1.0 + self.situation.extra_enemies) if resolved.get("target") == "all" else 1.0
+        if _is_unpowered_damage(resolved):
+            return max(0.0, amount) * hits * targets * chance
+        params = self.params
+        amplify = 1.0 + float(params["vulnerable_damage_bonus"]) * self.estimates.get("vulnerable_uptime", 0.0)
+        if resolved.get("source") == "osty":
+            return max(0.0, amount) * hits * targets * amplify * chance
+        turns = self.situation.fight_turns
+        extra_per_hit = 0.0
+        mult = 1.0
+        is_arrow = resolved.get("source") == "arrow"
+        for modifier, weight in ((m, w) for m, w in self.modifiers if m["modifier"] == "damage"):
+            flt = modifier.get("filter") or {}
+            if flt.get("from_arrow") and not is_arrow:
+                continue
+            if not self._matches(card, flt, card_x):
+                continue
+            share = _schedule(modifier, turns)[0] * weight
+            if flt.get("target_has_power") == "Impaled":
+                share *= self.impaled_prob
+            extra_per_hit += float(modifier.get("add") or 0.0) * share
+            mult *= 1.0 + (float(modifier.get("multiply") or 1.0) - 1.0) * share
+        temp_strength = sum(
+            float(m.get("add") or 0.0) * w for m, w in self.modifiers if m["modifier"] == "strength"
+        )
+        strength = self.estimates.get("strength", 0.0) + temp_strength
+        weak = 1.0 - float(params["weak_damage_reduction"]) * self.situation.player_weak
+        per_hit = max(0.0, (amount + strength + extra_per_hit) * mult)
+        return per_hit * hits * targets * amplify * weak * chance
+
     def _exhausted_damage(self, card: CardProfile) -> float:
         """Damage per hit one play adds to the card's later plays by keeping
         the damage of the card it exhausts (Thrash).
@@ -2317,8 +2577,20 @@ class _Engine:
         # Damage dealt per turn summed over the enemies (previous pass).
         self.damage_dealt = (
             previous.single + previous.random + previous.osty_single + previous.osty_random
-            + (previous.all + previous.osty_all) * (1.0 + self.situation.extra_enemies)
+            + previous.unpowered_single + previous.unpowered_random
+            + (previous.all + previous.osty_all + previous.unpowered_all)
+            * (1.0 + self.situation.extra_enemies)
         )
+        self.mechanic_generated = dict(previous.generated)
+        self.prev_event_enemy_power_applied = dict(previous.event_enemy_power_applied)
+        self.prev_event_enemy_debuff_applied = previous.event_enemy_debuff_applied
+        self.prev_event_enemy_temp_debuff_applied = previous.event_enemy_temp_debuff_applied
+        # Include non-attack damage from the previous complete pass.
+        self.can_kill = (
+            self.damage_dealt + previous.poison_single + previous.poison_all
+            + previous.orb_single + previous.orb_random + previous.orb_all
+            + previous.doom_single + previous.doom_all
+        ) > 0.0
         # Per-type play totals of the previous pass, shared by every card.
         self.play_totals = {
             "Attack": sum(n * last.get(id(c), 0.0) for c, n in self.copies if c.card_type == "Attack"),
@@ -2361,7 +2633,7 @@ class _Engine:
                 n * last.get(id(c), 0.0) for c, n in self.copies if c.ethereal
             ) * elapsed,
             "stars_gained_this_turn": previous.stars,
-            "cards_drawn_this_turn_outside_hand_draw": previous.draw,
+            "cards_drawn_this_turn_outside_hand_draw": max(0.0, previous.draw),
             "target_doom": doom,
             "target_doom_div_10": float(int(doom // 10)),
             # The deck's Status cards plus those made so far (by enemies, the
@@ -2378,10 +2650,7 @@ class _Engine:
             # Half the cards outside the hand sit in the discard pile on average.
             "discard_pile": max(0.0, self.size - drawn) / 2.0,
             "cards_generated_this_combat": generated * elapsed,
-            "prior_hits_on_target_this_turn": sum(
-                n * last.get(id(c), 0.0) * self._hits(e, self.card_x.get(id(c)) if c.x_cost else None)
-                for c, n in self.copies for e in c.effects if e.get("kind") == "damage"
-            ) / 2.0,
+            "prior_hits_on_target_this_turn": (previous.owner_hits + previous.pet_hits) / 2.0,
             "osty_alive": alive,
             "osty_current_hp": alive * previous.summoned * max(1.0, elapsed),
             "osty_max_hp": previous.summoned * max(1.0, elapsed),
@@ -2448,6 +2717,13 @@ class _Engine:
                         chance *= 1.0 - math.exp(-self._other_melody_plays(tag, card) / 2.0)
                 else:
                     chance *= _poisson_at_least(self._melodies_for_card(card), k)
+            elif key == "target_intends_attack":
+                if self.situation.incoming_attack <= 0.0:
+                    attack_prob = 0.0
+                else:
+                    rate = max(0.0, self._enemy_hits()) / (1.0 + self.situation.extra_enemies)
+                    attack_prob = 1.0 - math.exp(-rate)
+                chance *= attack_prob if value else (1.0 - attack_prob)
             # target_alive: the card is played on a living target.
         return chance
 
@@ -2460,13 +2736,19 @@ class _Engine:
         if (
             "scale" not in effect and "hits_scale" not in effect and "count_scale" not in effect
             and "multiply_if" not in effect
-            and "filter" not in effect and effect.get("kind") != "upgrade_cards"
+            and "filter" not in effect and effect.get("kind") not in {"upgrade_cards", "top_deck", "tutor"}
             and not effect.get("condition") and card.card_id != "SOVEREIGN_BLADE"
         ):
             return effect, 1.0  # nothing depends on the fight's state
         resolved = dict(effect)
         if effect.get("kind") == "upgrade_cards":
             resolved["instances"] = self._upgrade_instances(effect, "play", card)
+        elif effect.get("kind") == "tutor":
+            resolved["amount"] = self._draw_pile_takes(effect, card)
+        elif effect.get("kind") == "top_deck" and effect.get("scope") == "discard":
+            resolved["moved"] = _expected_taken(
+                float(effect.get("count") or 0.0), self.estimates["discard_pile"],
+            )
         elif effect.get("filter") and "count_scale" not in effect:
             resolved["count"] = self._hand_takes(effect, card)
         if card.card_id == "SOVEREIGN_BLADE" and effect.get("kind") == "damage":
@@ -2540,6 +2822,7 @@ class _Engine:
         times: float,
         x_value: Optional[float],
         persist_share: Optional[float] = None,
+        from_event: bool = False,
     ) -> None:
         """Add ``times`` (per turn) applications of one effect.
 
@@ -2572,15 +2855,19 @@ class _Engine:
         if kind == "damage":
             hits = self._hits(effect, x_value)
             target = effect.get("target") or "single"
-            if target == "attacker":
+            if target in {"attacker", "debuffed enemy"}:
                 target = "single"
             elif target == "evoke_targets":
                 target = "random"
             if effect.get("source") == "osty":
-                target = f"osty_{target}"
+                bucket = f"osty_{target}"
+            elif _is_unpowered_damage(effect):
+                bucket = f"unpowered_{target}"
+            else:
+                bucket = target
             dealt = amount * hits * times
-            setattr(totals, target, getattr(totals, target) + dealt)
-            if effect.get("source") == "arrow":
+            setattr(totals, bucket, getattr(totals, bucket) + dealt)
+            if effect.get("source") == "arrow" and not _is_unpowered_damage(effect):
                 totals.arrow_damage += dealt
                 totals.arrow_aim_hits += hits * float(effect.get("aim_multiplier") or 1.0) * times
         elif kind == "arrow_slots":
@@ -2608,6 +2895,19 @@ class _Engine:
                 totals.weaken_rate += amount * enemies * times
             else:
                 totals.weaken_turn += amount * enemies * times
+            if amount > 0.0:
+                targets = (1.0 + self.situation.extra_enemies) if effect.get("target") == "all_enemies" else 1.0
+                events = times * targets
+                if effect.get("lasting") == "combat":
+                    if from_event:
+                        totals.event_enemy_debuff_applied += events
+                    else:
+                        totals.enemy_debuff_applied += events
+                else:
+                    if from_event:
+                        totals.event_enemy_temp_debuff_applied += events
+                    else:
+                        totals.enemy_temp_debuff_applied += events
         elif kind == "doom_kill":
             pass  # the same HP <= Doom check Doom itself makes, one turn early
         elif kind == "gain_stars":
@@ -2622,11 +2922,28 @@ class _Engine:
             totals.evokes += float(effect.get("count") or 0.0) * times
         elif kind == "orb_slots":
             totals.slot_gain += amount * times
+        elif kind == "tutor":
+            totals.draw += amount * times
+        elif kind == "top_deck":
+            moved = float(effect.get("moved") or 0.0)
+            if moved > 0.0:
+                next_share = max(0.0, turns - 1.0) / turns
+                if effect.get("scope") == "discard":
+                    # Chosen discard-to-draw-top replaces one next-turn draw
+                    # with a chosen card: partial cycle value, below a full
+                    # immediate move-to-hand.
+                    totals.draw += 0.5 * moved * next_share * times
+                elif effect.get("scope") == "hand":
+                    # Putting a chosen card from hand onto top of draw pile
+                    # consumes a future draw slot while yielding selection/setup.
+                    totals.draw -= moved * (1.0 - 0.35 * next_share) * times
         elif kind in {"block", "draw", "energy", "heal", "hp_loss"}:
             reps = float(effect.get("times") or 1.0) if (kind == "block" and isinstance(effect.get("times"), (int, float))) else 1.0
             setattr(totals, kind, getattr(totals, kind) + amount * reps * times)
             if kind == "block":
                 totals.block_events += reps * times
+                if effect.get("unpowered"):
+                    totals.unpowered_block += amount * reps * times
             elif kind == "hp_loss":
                 totals.self_damage_events += times
         elif kind == "exhaust_other":
@@ -2666,6 +2983,16 @@ class _Engine:
             else:
                 name = ENEMY_POWERS[power]
                 setattr(totals, name, getattr(totals, name) + amount * times)
+            if target in {"enemy", "all_enemies"} and amount != 0.0:
+                events = times * ((1.0 + self.situation.extra_enemies) if target == "all_enemies" else 1.0)
+                if from_event:
+                    totals.event_enemy_power_applied[power] = (
+                        totals.event_enemy_power_applied.get(power, 0.0) + events
+                    )
+                    totals.event_enemy_debuff_applied += events
+                else:
+                    totals.enemy_power_applied[power] = totals.enemy_power_applied.get(power, 0.0) + events
+                    totals.enemy_debuff_applied += events
 
     def _apply_damage_modifiers(self, totals: _Totals, plays: Mapping[int, float], x_value: float) -> None:
         turns = self.situation.fight_turns
@@ -2679,7 +3006,7 @@ class _Engine:
                 if not self._matches(card, flt, x_value):
                     continue
                 for effect in card.effects:
-                    if effect.get("kind") != "damage":
+                    if effect.get("kind") != "damage" or _is_unpowered_damage(effect):
                         continue
                     is_arrow = effect.get("source") == "arrow"
                     if from_arrow_only and not is_arrow:
@@ -2692,7 +3019,8 @@ class _Engine:
                     extra = float(modifier.get("add") or 0.0) * hits + (
                         float(modifier.get("multiply") or 1.0) - 1.0
                     ) * base * hits
-                    eff_share = share * (self.arrow_avail if is_arrow else 1.0)
+                    eff_share = share * self._source_availability(effect)
+                    eff_share *= self._condition_chance(effect.get("condition") or {}, card)
                     target = effect.get("target") or "single"
                     if effect.get("source") == "osty":
                         target = f"osty_{target}"
@@ -2766,21 +3094,44 @@ class _Engine:
             return drawn * matching / self.size
         if when == "card_discarded":
             return totals.discards
+        if when == "card_generated":
+            flt = mechanic.get("filter") or {}
+            card_type = flt.get("card_type")
+            card_id = str(flt["card"]).upper() if flt.get("card") is not None else None
+            rate = sum(
+                plays.get(id(c), 0.0) * float(g.count or 0.0)
+                for c, g in self.sources
+                if g.targets is None
+                and (card_type is None or g.profile.card_type == card_type)
+                and (card_id is None or g.profile.card_id == card_id)
+            )
+            rate += sum(
+                self.mechanic_generated.get(key, 0.0)
+                for key, (profile, _) in self.mechanic_made.items()
+                if (card_type is None or profile.card_type == card_type)
+                and (card_id is None or profile.card_id == card_id)
+            )
+            return rate
+        if when == "power_applied":
+            flt = mechanic.get("filter") or {}
+            if "power" in flt:
+                name = flt["power"]
+                return (
+                    totals.enemy_power_applied.get(name, 0.0)
+                    + self.prev_event_enemy_power_applied.get(name, 0.0)
+                )
+            total = totals.enemy_debuff_applied + self.prev_event_enemy_debuff_applied
+            if flt.get("temporary") is None:
+                total += totals.enemy_temp_debuff_applied + self.prev_event_enemy_temp_debuff_applied
+            return total
         if when == "shuffle":
             return drawn / self.size
         if when == "orb_evoked":
             orb = (mechanic.get("filter") or {}).get("orb")
             return self.orb_evokes.get(ORB_TYPES[orb], 0.0) if orb else sum(self.orb_evokes.values())
         if when == "damage_dealt":
-            # Powered attack hits the owner (and its pet) lands per turn.
-            hits = sum(
-                plays[id(c)] * self._hits(e, self.card_x.get(id(c)) if c.x_cost else None)
-                for c in self.cards for e in c.effects
-                if e.get("kind") == "damage" and (
-                    e.get("source") != "osty" or (mechanic.get("filter") or {}).get("dealer") == "owner_or_owner_pet"
-                )
-            )
-            return hits
+            include_pet = (mechanic.get("filter") or {}).get("dealer") == "owner_or_owner_pet"
+            return totals.owner_hits + (totals.pet_hits if include_pet else 0.0)
         if when == "damage_received" and (
             (mechanic.get("filter") or {}).get("powered_attack")
             or "powered_attack_or_card" in (mechanic.get("filter") or {})
@@ -2794,6 +3145,8 @@ class _Engine:
             incoming = situation.incoming_attack
             return max(0.0, min(1.0, (incoming - block_estimate) / incoming)) if incoming > 0 else 0.0
         if when == "enemy_died":
+            if not self.can_kill:
+                return 0.0
             return (1.0 + situation.extra_enemies) / situation.fight_turns
         return 1.0  # turn_start / turn_end: once per turn
 
@@ -2855,7 +3208,7 @@ class _Engine:
                 )
                 effect = {**effect, "instances": self._upgrade_instances(effect, moment)}
             if mechanic["when"] == "combat_start":
-                self._apply(totals, effect, share / turns, None, persist_share=share)
+                self._apply(totals, effect, share / turns, None, persist_share=share, from_event=True)
                 if effect.get("kind") == "energy" and share > 0.0 and owner is not _DUP_OWNER:
                     amt = float(effect.get("amount") or 0.0)
                     if owner is None:
@@ -2869,9 +3222,9 @@ class _Engine:
             fired_share, persist = _schedule(mechanic, turns)
             times = _triggers_per_turn(mechanic, rate, turns) * fired_share * share
             if mechanic["when"] == "turn_start" and persist is not None:
-                self._apply(totals, effect, times, None, persist_share=persist * share)
+                self._apply(totals, effect, times, None, persist_share=persist * share, from_event=True)
             else:
-                self._apply(totals, effect, times, None)
+                self._apply(totals, effect, times, None, from_event=True)
             if effect.get("kind") == "energy" and times > 0.0 and owner is not _DUP_OWNER:
                 amt = float(effect.get("amount") or 0.0)
                 if amt > 0.0 and mechanic["when"] == "card_played":
@@ -2938,6 +3291,15 @@ class _Engine:
 
         hits = self.situation.enemy_hits
         return float(hits) if hits is not None else 1.0 + self.situation.extra_enemies
+
+    def _source_availability(self, effect: Mapping) -> float:
+        """Apply only gates not already included in the effect condition."""
+        conditions = effect.get("condition") or {}
+        if effect.get("source") == "arrow" and not ({"has_arrow", "shot_succeeded"} & conditions.keys()):
+            return self.arrow_avail
+        if effect.get("source") == "osty" and "osty_alive" not in conditions:
+            return self.estimates["osty_alive"]
+        return 1.0
 
     def _hits(self, effect: Mapping, x_value: Optional[float] = None) -> float:
         if effect.get("hits_x"):
@@ -3047,12 +3409,7 @@ class _Engine:
         situation, params = self.situation, self.params
         turns = situation.fight_turns
         amplify = 1.0 + float(params["vulnerable_damage_bonus"]) * min(1.0, totals.vulnerable)
-        attack_hits = sum(
-            plays[id(c)] * self._hits(e, self.card_x.get(id(c)) if c.x_cost else None)
-            * (self.arrow_avail if e.get("source") == "arrow" else 1.0)
-            for c in self.cards for e in c.effects
-            if e.get("kind") == "damage" and e.get("source") != "osty"
-        )
+        attack_hits = totals.owner_hits
         # Strength or Dexterity gained during a fight is on average half built up.
         growth = max(0.0, turns - 1.0) / 2.0
         vigor = totals.vigor if attack_hits > 0 else 0.0  # next attack only
@@ -3082,12 +3439,15 @@ class _Engine:
                 surplus = max(0.0, effective_block - incoming)
                 cap = m.get("max")
                 kept_block += w * (min(surplus, float(cap)) if cap else surplus)
+        powered_block = max(0.0, effective_block - totals.unpowered_block)
         return {
-            # Orb damage is unpowered: no Strength or Vulnerable amplification.
+            # Orb and ValueProp.Unpowered damage ignore Strength, Vigor,
+            # Vulnerable and Weak.
             "frontload": (
                 totals.single + totals.all + totals.random + vigor + aim_bonus + dislike_bonus
                 + (totals.strength_flat + temp_strength) * attack_hits
             ) * amplify * (1.0 - float(params["weak_damage_reduction"]) * situation.player_weak)
+            + totals.unpowered_single + totals.unpowered_all + totals.unpowered_random
             + totals.poison_single + totals.poison_all
             + totals.orb_single + totals.orb_all + totals.orb_random
             # Osty attacks are powered (Vulnerable applies) but use Osty's
@@ -3095,10 +3455,12 @@ class _Engine:
             + (totals.osty_single + totals.osty_all + totals.osty_random) * amplify
             + totals.doom_single + totals.doom_all,
             "aoe": (
-                totals.all + totals.poison_all + totals.orb_all + totals.osty_all + totals.doom_all
+                totals.all + totals.unpowered_all + totals.poison_all + totals.orb_all
+                + totals.osty_all + totals.doom_all
             ) * situation.extra_enemies,
             "defense": (
-                effective_block * (1.0 - float(params["frail_block_reduction"]) * situation.player_frail)
+                powered_block * (1.0 - float(params["frail_block_reduction"]) * situation.player_frail)
+                + totals.unpowered_block
                 + kept_block + totals.heal - totals.hp_loss
                 # Die For You: Osty takes the unblocked attack damage, up to
                 # the HP summoned for it.

@@ -6,7 +6,7 @@ from pathlib import Path
 from advisor.run_history import load_run
 from review import tools
 from review.engine import Engine, restore_icons
-from review.run_review import STRICT_GAP, ReviewError, RunReview, _tier, review_file
+from review.run_review import STRICT_GAP, ReviewError, RunReview, _evidence, _grade, _tier, review_file
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,99 @@ class TierTests(unittest.TestCase):
 
     def test_no_engine_pick_is_not_judged(self):
         self.assertEqual(_tier([option("a", 5)], None, "a", "low", 1.0)[0], None)
+
+
+class EvidenceGradeTests(unittest.TestCase):
+    def _record(self, **overrides):
+        base = {
+            "id": "F06-card",
+            "kind": "card_reward",
+            "floor": 6,
+            "act": 1,
+            "engine_top": "a",
+            "chosen": "b",
+            "confidence": "medium",
+            "policy_status": "recommend",
+            "tier": 1,
+            "gap": 3.5,
+            "not_strict_because": [],
+            "options": [
+                {"id": "a", "deck_score": 40.0, "fully_scored": True, "gaps": []},
+                {"id": "b", "deck_score": 36.5, "fully_scored": True, "gaps": []},
+            ],
+        }
+        base.update(overrides)
+        return base
+
+    def test_clean_card_reward_is_grade_a_and_keeps_tier_one(self):
+        rec = self._record()
+        _grade(rec)
+        self.assertEqual(rec["evidence_grade"], "A")
+        self.assertIn("可准确还原", rec["evidence_reason"])
+        self.assertEqual(rec["tier"], 1)
+        self.assertEqual(rec["not_strict_because"], [])
+
+    def test_shop_is_forced_grade_b_and_downgraded_from_tier_one_to_tier_two(self):
+        rec = self._record(
+            id="F05-shop",
+            kind="shop",
+            engine_top="card:0:OFFERING",
+            chosen="leave",
+            options=[
+                {"id": "card:0:OFFERING", "deck_score": 50.0, "fully_scored": True, "gaps": []},
+                {"id": "leave", "deck_score": 42.0, "fully_scored": True, "gaps": []},
+            ],
+        )
+        _grade(rec)
+        self.assertEqual(rec["evidence_grade"], "B")
+        self.assertIn("基础稀有度估算", rec["evidence_reason"])
+        self.assertEqual(rec["tier"], 2)
+        self.assertIn("shop_price_estimated", rec["not_strict_because"])
+
+    def test_mechanism_gap_static_fallback_and_low_confidence_downgrade_to_grade_b(self):
+        gap_rec = self._record(
+            tier=2,
+            not_strict_because=["partly_scored"],
+            options=[
+                {"id": "a", "deck_score": 40.0, "fully_scored": False, "gaps": ["card_effect_unsupported:X:mechanics"]},
+                {"id": "b", "deck_score": 36.5, "fully_scored": True, "gaps": []},
+            ],
+        )
+        _grade(gap_rec)
+        self.assertEqual(gap_rec["evidence_grade"], "B")
+        self.assertIn("未建模机制缺口", gap_rec["evidence_reason"])
+        self.assertEqual(gap_rec["tier"], 2)
+
+        fallback_rec = self._record(
+            tier=1,
+            options=[
+                {"id": "a", "deck_score": 40.0, "fully_scored": False, "gaps": ["deck_edit:removal_static_fallback"]},
+                {"id": "b", "deck_score": 36.5, "fully_scored": True, "gaps": []},
+            ],
+        )
+        _grade(fallback_rec)
+        self.assertEqual(fallback_rec["evidence_grade"], "B")
+        self.assertIn("静态回退", fallback_rec["evidence_reason"])
+        self.assertEqual(fallback_rec["tier"], 2)
+
+        low_conf_rec = self._record(confidence="low", tier=2, not_strict_because=["low_confidence"])
+        _grade(low_conf_rec)
+        self.assertEqual(low_conf_rec["evidence_grade"], "B")
+        self.assertIn("置信度低", low_conf_rec["evidence_reason"])
+        self.assertEqual(low_conf_rec["tier"], 2)
+
+    def test_unscored_missing_engine_top_or_choice_not_scored_is_grade_c(self):
+        for case in (
+            self._record(engine_top=None, tier=None, gap=None, not_strict_because=["engine_no_pick"]),
+            self._record(chosen=None, tier=None, gap=None, not_strict_because=["choice_unknown"]),
+            self._record(tier=2, gap=None, not_strict_because=["choice_not_scored"]),
+            self._record(policy_status="uncertain", tier=1),
+        ):
+            _grade(case)
+            self.assertEqual(case["evidence_grade"], "C")
+            self.assertIn("不作失误评价", case["evidence_reason"])
+            self.assertNotEqual(case["tier"], 1)
+            self.assertEqual(_evidence(case)[0], "C")
 
 
 class RunReviewTests(unittest.TestCase):
@@ -70,8 +163,36 @@ class RunReviewTests(unittest.TestCase):
             self.assertNotEqual(top["id"], chosen["id"])
             self.assertTrue(top["fully_scored"] and chosen["fully_scored"])
             self.assertNotEqual(record["confidence"], "low")
+            self.assertEqual(record["evidence_grade"], "A")
             self.assertAlmostEqual(record["gap"], top["deck_score"] - chosen["deck_score"], places=2)
             self.assertTrue(record["gap"] >= STRICT_GAP or record["gap"] > record["pick_margin"])
+
+    def test_evidence_grades_and_counts_on_real_runs(self):
+        summary = self.review.summary()
+        ec = summary["evidence_counts"]
+        self.assertEqual(set(ec), {"A", "B", "C"})
+        self.assertEqual(
+            ec["A"] + ec["B"] + ec["C"],
+            len(self.review.decisions) + len(self.review.skipped),
+        )
+        for skipped in self.review.skipped:
+            self.assertEqual(skipped["evidence_grade"], "C")
+            self.assertTrue(skipped["evidence_reason"])
+        for decision in self.review.decisions.values():
+            rec = decision.record
+            self.assertIn(rec["evidence_grade"], ("A", "B", "C"))
+            self.assertTrue(rec["evidence_reason"])
+            if rec["kind"] == "shop":
+                self.assertIn(rec["evidence_grade"], ("B", "C"))
+                self.assertNotIn(rec["id"], summary["tier1"])
+            if rec["tier"] == 1:
+                self.assertEqual(rec["evidence_grade"], "A")
+
+        # 1791820890 F03-shop: unjudged purchase -> Grade C.
+        other = review_file(self.engine, UNSCORED_SHOP_RUN)
+        f03 = other.decision("F03-shop").record
+        self.assertEqual(f03["evidence_grade"], "C")
+        self.assertIn("不作失误评价", f03["evidence_reason"])
 
     def test_gaps_leave_out_the_pick_margin(self):
         record = self.review.decision("F15-card").record
@@ -232,6 +353,14 @@ class DeckTrendTests(unittest.TestCase):
         self.assertIs(f05["buy_or_leave_agree"], True)
         self.assertEqual(f05["tier"], 0)
         self.assertEqual(f05["gap"], 0.0)
+        self.assertEqual(f05["evidence_grade"], "B")
+        self.assertIn("基础稀有度估算", f05["evidence_reason"])
+        self.assertEqual(f15["evidence_grade"], "B")
+        self.assertIn("基础稀有度估算", f15["evidence_reason"])
+        summary = self.review.summary()
+        ec = summary["evidence_counts"]
+        self.assertEqual(ec["A"] + ec["B"] + ec["C"], len(self.review.decisions) + len(self.review.skipped))
+        self.assertTrue(all(self.review.decision(did).record["evidence_grade"] == "A" for did in summary["tier1"]))
 
 
 if __name__ == "__main__":

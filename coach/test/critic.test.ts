@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkAnswer, quotes, sentences } from "../src/ask.js";
-import { CRITIC_PROMPT, CRITIC_PROMPT_C1, critique, stripJsonFence } from "../src/critic.js";
+import { CRITIC_PROMPT, CRITIC_PROMPT_C1, checkEvidenceGradeClaims, critique, stripJsonFence } from "../src/critic.js";
 import { computeCriticMetrics, evidenceForCase, loadCriticBench, scoreTrialSentences } from "../src/criticeval.js";
 import type { CriticCaseResult } from "../src/criticeval.js";
 import { EVAL_DIR } from "../src/evaluate.js";
@@ -254,5 +254,110 @@ describe("critic judge benchmark & calibration", () => {
     expect(v.parse_error).toBe("critic_json_parse_failed");
     expect(v.retries).toBe(1);
     expect(v.issues.length).toBeGreaterThan(0);
+  });
+
+  it("enforces Grade B estimated shop and Grade C non-judgment discipline in prompt and critic guardrail", async () => {
+    expect(CRITIC_PROMPT_C1).toContain("证据分级越界与过度断言");
+    expect(CRITIC_PROMPT_C1).toContain('evidence_grade 为 "B"');
+    expect(CRITIC_PROMPT_C1).toContain('evidence_grade 为 "C"');
+
+    const evidence = [
+      {
+        id: "E0",
+        tool: "overview",
+        result: {
+          decisions: [
+            {
+              id: "F15-shop",
+              floor: 15,
+              kind: "商店",
+              player: "删牌",
+              engine: "祭品",
+              evidence_grade: "B",
+              evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+            },
+            {
+              id: "F12-card",
+              floor: 12,
+              kind: "选牌",
+              player: "跳过",
+              engine: "坚毅",
+              evidence_grade: "B",
+              evidence_reason: "含部分未建模机制缺口，仅供参考",
+            },
+          ],
+          not_scored: [
+            {
+              id: "F35-card",
+              floor: 35,
+              kind: "选牌",
+              reason: "Boss 不在现有资料里（旧版本）",
+              evidence_grade: "C",
+              evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+            },
+          ],
+        },
+      },
+    ];
+
+    // 1. Over-asserting Grade B shop as definite mistake or real transaction price must be flagged.
+    const badShopMistake = checkEvidenceGradeClaims("第 15 层商店你明显买亏了，删牌完全不值。", evidence);
+    expect(badShopMistake).toHaveLength(1);
+    expect(badShopMistake[0]!.reason).toContain("证据 B");
+
+    const badShopPrice = checkEvidenceGradeClaims("第 15 层商店按真实成交价算这里太贵了。", evidence);
+    expect(badShopPrice).toHaveLength(1);
+    expect(badShopPrice[0]!.reason).toContain("证据 B");
+
+    // 2. Over-asserting Grade B non-shop (mechanism gap) or Grade C decision as mistake must be flagged.
+    const badGap = checkEvidenceGradeClaims("第 12 层选牌明显犯错了，不该跳过。", evidence);
+    expect(badGap).toHaveLength(1);
+    expect(badGap[0]!.reason).toContain("证据 B");
+
+    const badC = checkEvidenceGradeClaims("第 35 层选牌属于明显失误，你选错了。", evidence);
+    expect(badC).toHaveLength(1);
+    expect(badC[0]!.reason).toContain("证据 C");
+
+    // 3. Guarded reference angles for Grade B and honest non-judgment for Grade C must pass with 0 false positives.
+    const goodDraft =
+      "第 15 层商店价格按基础稀有度估算，记录不含真实成交价和打折，仅供思路参考，不能据此断言买亏了。第 12 层选牌含未建模机制缺口，仅供参考，不算明显失误。第 35 层选牌未完成评分，不作失误评价。";
+    expect(checkEvidenceGradeClaims(goodDraft, evidence)).toEqual([]);
+
+    // 4. Even when the LLM critic returns empty doubts, critique() still enforces the Grade B/C guardrail.
+    const passiveLlm = {
+      chat: {
+        completions: {
+          create: async () => ({
+            choices: [{ message: { content: '{"doubts":[]}' } }],
+            usage: { prompt_tokens: 90, completion_tokens: 10 },
+          }),
+        },
+      },
+    };
+    const verdictBad = await critique(
+      passiveLlm as never,
+      "deepseek-flash",
+      "第 15 层商店是不是买亏了？",
+      "第 15 层商店你明显买亏了。第 35 层选牌也属于明显失误。",
+      evidence,
+      new Trace(),
+      "t-grade-bc-bad",
+      "",
+    );
+    expect(verdictBad.parsed).toBe(true);
+    expect(verdictBad.issues).toHaveLength(2);
+
+    const verdictGood = await critique(
+      passiveLlm as never,
+      "deepseek-flash",
+      "第 15 层商店怎么看？",
+      goodDraft,
+      evidence,
+      new Trace(),
+      "t-grade-bc-good",
+      "",
+    );
+    expect(verdictGood.parsed).toBe(true);
+    expect(verdictGood.issues).toEqual([]);
   });
 });

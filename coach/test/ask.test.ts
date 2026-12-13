@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  LEAD_PROMPT,
   MAX_HISTORY,
   MAX_INVESTIGATORS,
   MAX_LEAD_TOOL_CALLS,
+  SCOPE,
   UNCONFIRMED,
   ask,
   checkAnswer,
@@ -338,6 +340,198 @@ describe("lead agent", () => {
     expect(e0.decisions[0]!.verdict).toContain("都在这家商店选择了消费而非离开，具体购买项不同");
     expect(e0.decisions[1]!.player).toBe("已购买（未计分项）");
     expect(e0.decisions[1]!.verdict).toContain("都在这家商店选择了消费而非离开，具体购买项不同");
+  });
+
+  it("passes evidence_grade and evidence_reason through E0, get_decision, investigate, and prompts", async () => {
+    expect(SCOPE).toContain("基础稀有度估算");
+    expect(SCOPE).toContain("证据 B");
+    expect(SCOPE).toContain("证据 C");
+    expect(LEAD_PROMPT).toContain("evidence_grade");
+    expect(LEAD_PROMPT).toContain("参考角度/可能权衡");
+    expect(LEAD_PROMPT).toContain("禁止把估算价当作真实成交价");
+    expect(LEAD_PROMPT).toContain("无法据此判断");
+
+    const shopDetail: DecisionDetail = {
+      id: "F15-shop",
+      kind: "shop",
+      floor: 15,
+      act: 1,
+      hp: 55,
+      max_hp: 80,
+      gold: 210,
+      engine_top: "card:2:OFFERING",
+      confidence: "medium",
+      chosen: "removal",
+      tier: 2,
+      gap: 4.2,
+      pick_margin: 1,
+      evidence_grade: "B",
+      evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+      options: [
+        {
+          id: "card:2:OFFERING",
+          kind: "card",
+          entity_id: "OFFERING",
+          name: "祭品",
+          score: 48.2,
+          deck_score: 48.2,
+          rank: 1,
+          eligible: true,
+          fully_scored: true,
+          gaps: [],
+          factors: [{ code: "merchant:deck", delta: 5.2, message: "买祭品：牌组收益 5.2" }],
+          dimensions: {},
+        },
+        {
+          id: "removal",
+          kind: "other",
+          entity_id: null,
+          name: "删牌",
+          score: 44.0,
+          deck_score: 44.0,
+          rank: 2,
+          eligible: true,
+          fully_scored: true,
+          gaps: [],
+          factors: [{ code: "merchant:deck", delta: 1.0, message: "删打击：牌组收益 1.0" }],
+          dimensions: {},
+        },
+      ],
+    };
+    const gradedSummary = { ...SUMMARY, evidence_counts: { A: 0, B: 1, C: 1 } };
+    const gradedList: DecisionList = {
+      decisions: [
+        {
+          id: "F15-shop",
+          kind: "shop",
+          floor: 15,
+          act: 1,
+          chosen: "removal",
+          chosen_name: "删牌",
+          engine_top: "card:2:OFFERING",
+          engine_top_name: "祭品",
+          confidence: "medium",
+          tier: 2,
+          gap: 4.2,
+          not_strict_because: ["shop_price_estimated"],
+          evidence_grade: "B",
+          evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+        },
+      ],
+      skipped: [
+        {
+          id: "F35-card",
+          kind: "card_reward",
+          floor: 35,
+          reason: "unknown_boss:DOORMAKER_BOSS",
+          evidence_grade: "C",
+          evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+        },
+      ],
+    };
+
+    const e0 = overview(gradedSummary, gradedList, []) as {
+      stats: { evidence_counts?: { A: number; B: number; C: number } };
+      decisions: Array<{ id: string; evidence_grade?: string; evidence_reason?: string }>;
+      not_scored: Array<{ id: string; evidence_grade?: string; evidence_reason?: string }>;
+    };
+    expect(e0.stats.evidence_counts).toEqual({ A: 0, B: 1, C: 1 });
+    expect(e0.decisions[0]).toMatchObject({
+      id: "F15-shop",
+      evidence_grade: "B",
+      evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+    });
+    expect(e0.not_scored[0]).toMatchObject({
+      id: "F35-card",
+      evidence_grade: "C",
+      evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+    });
+
+    let leadTurn = 0;
+    let seenInvestigatorUser = "";
+    const { llm } = fakeLlm(async (raw) => {
+      const req = raw as unknown as Req;
+      if (req.response_format) {
+        return { content: JSON.stringify({ doubts: [] }) };
+      }
+      if (req.tools?.some((t) => t.function.name === "submit_finding")) {
+        seenInvestigatorUser = String(req.messages[1]?.content ?? "");
+        return {
+          calls: [
+            {
+              name: "submit_finding",
+              args: {
+                decision_id: "F15-shop",
+                reasons: [{ factor: "merchant:deck", evidence: "T1", text: "按基础估算价，买祭品的牌组收益 5.2 高于删牌 1.0。" }],
+                advice: "商店价格按基础稀有度估算，仅供参考角度。",
+              },
+            },
+          ],
+        };
+      }
+      const step = leadTurn++;
+      if (step === 0) return plan("先看第 15 层的商店。", ["F15-shop"]);
+      if (step === 1) {
+        return {
+          calls: [
+            { name: "get_decision", args: { decision_id: "F15-shop" } },
+            { name: "investigate", args: { decision_ids: ["F15-shop", "F35-card"], focus: "商店和第35层" } },
+          ],
+        };
+      }
+      return {
+        content:
+          "第 15 层商店价格按基础稀有度估算，不含真实成交价和打折，仅作参考角度，不能据此断言买亏了。第 35 层未完成评分，无法据此判断。",
+      };
+    });
+    const { engine } = fakeEngine({
+      ...ENGINE_ANSWERS,
+      get_decision: () => shopDetail,
+      compare_options: () => ({
+        decision_id: "F15-shop",
+        a: { id: "card:2:OFFERING", name: "祭品", deck_score: 48.2 },
+        b: { id: "removal", name: "删牌", deck_score: 44.0 },
+        factors: [
+          { factor: "merchant:deck", a: 5.2, b: 1.0, difference: 4.2, a_message: "买祭品：牌组收益 5.2", b_message: "删打击：牌组收益 1.0" },
+        ],
+      }),
+    });
+    const ctx = {
+      engine,
+      llm,
+      model: "deepseek-flash",
+      tools: TOOL_SPECS,
+      names: new Set([...NAMES, "祭品"]),
+      trace: new Trace(),
+      thinking: false,
+    };
+    const session = newSession(gradedSummary, gradedList, []);
+    const ans = await ask(ctx, session, "第 15 层商店买亏了吗？第 35 层呢？");
+    expect(ans.status).toBe("passed");
+    expect(seenInvestigatorUser).toContain("证据 B（估算参考");
+
+    const decisionEv = ans.evidence.find((e) => e.tool === "get_decision")?.result as Record<string, unknown>;
+    expect(decisionEv).toMatchObject({
+      id: "F15-shop",
+      evidence_grade: "B",
+      evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+    });
+    const shopInv = ans.evidence.find(
+      (e) => e.tool === "investigate" && (e.result as { decision_id?: string }).decision_id === "F15-shop",
+    )?.result as Record<string, unknown>;
+    expect(shopInv).toMatchObject({
+      decision_id: "F15-shop",
+      evidence_grade: "B",
+      evidence_reason: "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考",
+    });
+    const skippedInv = ans.evidence.find(
+      (e) => e.tool === "investigate" && (e.result as { decision_id?: string }).decision_id === "F35-card",
+    )?.result as Record<string, unknown>;
+    expect(skippedInv).toMatchObject({
+      decision_id: "F35-card",
+      evidence_grade: "C",
+      evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+    });
   });
 });
 

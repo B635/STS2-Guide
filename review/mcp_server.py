@@ -79,6 +79,8 @@ def list_decisions(run_id: str) -> dict:
             "engine_top": r["engine_top"], "engine_top_name": names.get(r["engine_top"]),
             "confidence": r["confidence"], "tier": r["tier"], "gap": r["gap"],
             "not_strict_because": r["not_strict_because"],
+            "evidence_grade": r["evidence_grade"],
+            "evidence_reason": r["evidence_reason"],
         })
     return {"decisions": rows, "skipped": review.skipped}
 

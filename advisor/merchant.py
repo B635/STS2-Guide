@@ -20,13 +20,13 @@ No community prior is used.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Dict, List, Optional, Sequence
+from typing import List, Sequence
 
 from advisor.choice_effects import AssessmentDraft, actual_gold_cost, factor, finalize_recommendation
-from advisor.deck_edit_value import verified_targets
+from advisor.deck_edit_value import DeckRemovalValuer, verified_targets
 from advisor.deck_fitness import PARAMETERS_KEY as FITNESS_PARAMETERS_KEY
 from advisor.deck_fitness import DeckFitnessPolicy
-from advisor.deck_mechanics import CardProfile, adjust_added_card
+from advisor.deck_mechanics import adjust_added_card
 from advisor.decision_core import DecisionRequest, Recommendation
 from advisor.potion_value import PotionValuer
 from advisor.relic_choice import RelicChoiceValuer
@@ -111,8 +111,9 @@ class MerchantPolicy:
         context, context_gaps = self.fitness_policy.deck_context(request) if offers else (None, ())
         exchange = self.repository.mechanic_constant(EXCHANGE_KEY)
         campfire = self.repository.mechanic_constant(CAMPFIRE_KEY)
+        # Static removal estimates are not comparable with deck-fitness gold costs.
         setup_gaps = (
-            *(() if context is not None else (tuple(context_gaps) or ("merchant:situation_unscored",))),
+            *(() if context is not None else (context_gaps or ("merchant:situation_unscored",))),
             *parameter_gaps(exchange, campfire),
         )
         if offers and setup_gaps:
@@ -120,10 +121,19 @@ class MerchantPolicy:
                 for gap in setup_gaps:
                     draft.gap(gap)
             offers = []
+        shared = ()
         if offers:
-            scoring = _Scoring(self.fitness_policy, request, context)
+            scoring = _Scoring(self.fitness_policy, request, context, context_gaps)
+            shared = tuple(dict.fromkeys((*context_gaps, *scoring.shared_gaps)))
             relic_ids = [(_entity(d), {}) for d, offer, _, _ in offers if offer == "relic"]
-            relic_values = self.valuer.evaluate(request, relic_ids)[1] if relic_ids else {}
+            relic_values = {}
+            if relic_ids:
+                _, relic_values, relic_gaps = self.valuer.evaluate(request, relic_ids)
+                if not relic_values:
+                    for draft, offer, _, _ in offers:
+                        if offer == "relic":
+                            for gap in relic_gaps:
+                                draft.gap(gap)
             held = float(request.world.gold) if request.world.gold is not None else None
         partly: List[str] = []
         for draft, offer, price, targets in offers:
@@ -175,6 +185,7 @@ class MerchantPolicy:
                 f"花 {price} 金币（现有 {held:g}）：这些金币在之后的商店能买到的价值；金币越多每枚越不值钱",
                 "resource_efficiency",
             ))
+            gaps = tuple(g for g in gaps if g not in shared)
             if gaps:
                 partly.append(candidate.candidate_id)
                 for gap in gaps:
@@ -185,15 +196,24 @@ class MerchantPolicy:
                 ))
         for draft, _, _, _ in offers:
             if draft.score is not None:
-                for gap in context_gaps:
+                for gap in shared:
                     draft.gap(gap, blocking=False)
+                if shared and not any(f["code"] == "unmodeled_mechanic" for f in draft.factors):
+                    draft.factors.append(factor(
+                        "unmodeled_mechanic", 0.0, "牌组、遗物或遭遇信息不完整，部分效果未计入估值。",
+                        "data_completeness",
+                    ))
         recommendation = finalize_recommendation(request, drafts, policy_version=MERCHANT_POLICY_VERSION)
-        return replace(recommendation, confidence=self._confidence(recommendation, partly))
+        return replace(recommendation, confidence=self._confidence(recommendation, partly, shared))
 
-    def _confidence(self, recommendation: Recommendation, partly: Sequence[str]) -> str:
-        """As for relic choices: "low" on a near tie or when an option within
-        reach (the recommended one included) is only partly scored."""
+    def _confidence(self, recommendation: Recommendation, partly: Sequence[str], shared: Sequence[str]) -> str:
+        """Shared mechanics can affect every comparison. Encounter-pool
+        approximations alone do not invalidate an otherwise clear lead."""
 
+        if any(not g.startswith("encounter_pool_partial:") for g in shared):
+            return "low"
+        if any(g.startswith("capture_warning:") for g in recommendation.data_gaps):
+            return "low"
         if recommendation.recommended_candidate_id is None:
             return "low"
         params = self.repository.mechanic_constant(FITNESS_PARAMETERS_KEY) or {}
@@ -212,24 +232,13 @@ class MerchantPolicy:
 class _Scoring:
     """Deck values for one shop screen, all against the same lookahead base."""
 
-    def __init__(self, policy: DeckFitnessPolicy, request: DecisionRequest, context):
+    def __init__(self, policy: DeckFitnessPolicy, request: DecisionRequest, context, context_gaps=()):
         self.policy = policy
         self.request = request
         self.context = context
-        self.cache: Dict[tuple, float] = {}
-        self.base = self.ahead(context.deck)
-
-    def score(self, cards: Sequence[Optional[CardProfile]]) -> float:
-        key = tuple(sorted(map(id, cards)))
-        if key not in self.cache:
-            self.cache[key] = self.context.score(cards)[0].raw
-        return self.cache[key]
-
-    def ahead(self, cards: Sequence[Optional[CardProfile]]) -> float:
-        values, _ = self.policy._lookahead(
-            self.request, {"deck": list(cards)}, self.score, self.context.needs, self.context.params,
-        )
-        return values.get("deck", self.score(cards))
+        self.removals = DeckRemovalValuer(request, policy, context_result=(context, context_gaps))
+        self.base, engine_gaps = policy.score_with_lookahead(request, context, context.deck)
+        self.shared_gaps = (*context.gaps, *engine_gaps)
 
     def card(self, card_id: str, upgrades) -> tuple:
         if type(upgrades) is not int or not 0 <= upgrades <= 9:
@@ -238,8 +247,10 @@ class _Scoring:
         if profile is None:
             return None, "", (f"unknown_card:{card_id}",)
         profile = adjust_added_card(profile, self.context.relics, self.policy.repository)
-        value = self.ahead([*self.context.deck, profile]) - self.base
-        return value, f"加入 {self.policy._card_name(card_id)} 后的牌组适合度（计入本幕后续选牌）", tuple(profile_gaps)
+        cards = [*self.context.deck, profile]
+        after, engine_gaps = self.policy.score_with_lookahead(self.request, self.context, cards)
+        value = after - self.base
+        return value, f"加入 {self.policy._card_name(card_id)} 后的牌组适合度（计入本幕后续选牌）", (*profile_gaps, *engine_gaps)
 
     def relic(self, value, draft: AssessmentDraft, exchange, campfire) -> tuple:
         if value is None or value.raw is None:
@@ -257,29 +268,17 @@ class _Scoring:
         return total, note, tuple(gaps)
 
     def removal(self, targets) -> tuple:
-        removable = {(t["card"].upper(), int(t["upgrades"])) for t in targets}
-        positions = [
-            i for i, card in enumerate(self.context.deck)
-            if card is not None and (card.card_id, 1 if card.upgraded else 0) in removable
-        ]
-        # A card valued only in part is undervalued, so removing it looks
-        # better than it is: it is chosen only when no fully valued card can be.
-        whole = [i for i in positions
-                 if not self.policy._card(self.context.deck[i].card_id, 1 if self.context.deck[i].upgraded else 0)[1]]
-        positions = set(whole or positions)
-        best_value, best_cards, best_name = None, None, ""
-        seen = set()
-        for i, card in enumerate(self.context.deck):
-            if i not in positions or id(card) in seen:
-                continue
-            seen.add(id(card))
-            cards = [*self.context.deck[:i], *self.context.deck[i + 1:]]
-            value = self.score(cards)
-            if best_value is None or value > best_value:
-                best_value, best_cards, best_name = value, cards, self.policy._card_name(card.card_id)
-        if best_cards is None:
-            return None, "", ("merchant:no_scorable_removal_target",)
-        return self.ahead(best_cards) - self.base, f"移除 {best_name}（可移除的牌中估值最好的一张）", ()
+        best = self.removals.best(targets)
+        if best.value is None:
+            return None, "", best.data_gaps
+        name = self.policy._card_name(best.target_id)
+        if best.partial_target:
+            note = "可移除目标均缺少部分机制，仅按已知效果估算"
+        elif any(g.startswith("deck_edit:keep_block_turn_variance:") for g in best.data_gaps):
+            note = "跨回合保留格挡收益难以估算，优先比较其他牌"
+        else:
+            note = "按可估值目标比较"
+        return best.value, f"移除 {name}（{note}）", best.data_gaps
 
 
 def _kind(draft: AssessmentDraft) -> str:

@@ -162,6 +162,145 @@ class MerchantPolicyTests(unittest.TestCase):
         self.assertNotEqual(result.recommended_candidate_id, "potion")
         self.assertIsNotNone(result.recommended_candidate_id)
 
+    def test_removal_matches_reordered_edit_screen(self):
+        from advisor.deck_edit import DeckEditPolicy
+        from advisor.event_policy import EVENT_OPTION, EventPolicy
+
+        for extra in (None, "BARRICADE", "ANGER"):
+            with self.subTest(extra=extra):
+                deck = STARTER + ([card(extra)] if extra else [])
+                facts = _targets(deck)
+                shop = self.recommend([
+                    _candidate("remove", "card_removal", price=75, deck_edit_targets=facts),
+                ], deck=deck)
+                edit = DeckEditPolicy(self.repository).recommend(DecisionRequest.create(
+                    decision_id="another-screen", decision_type="deck_edit", world=self.world(deck=deck),
+                    candidates=[DecisionCandidate.create(t["target_id"], {
+                        "candidate_kind": "deck_edit", "operation": "remove",
+                        "entity_id": t["card"], "upgrades": t["upgrades"],
+                    }, label=t["card"]) for t in reversed(facts["targets"])],
+                ))
+                best = self.row(edit, edit.recommended_candidate_id)
+                self.assertEqual(best.label, "STRIKE_IRONCLAD")
+                shop_factor = shop.candidates[0].factors[0]
+                self.assertIn("打击", shop_factor["message"])
+                self.assertEqual(shop_factor["delta"], best.factors[0]["delta"])
+                event = EventPolicy(self.repository).recommend(DecisionRequest.create(
+                    decision_id="event:remove", decision_type=EVENT_OPTION, world=self.world(deck=deck),
+                    candidates=[DecisionCandidate.create("remove", {
+                        "candidate_kind": "event_option", "event_id": "ZEN_WEAVER",
+                        "page_id": "PAGE_ABCDEF0123456789",
+                        "option_id": "ZEN_WEAVER.pages.INITIAL.options.EMOTIONAL_AWARENESS",
+                        "costs": [], "deck_edit_targets": facts,
+                        "effects": [{"kind": "remove_card", "amount": 1, "entity_type": "cards",
+                                     "target_mode": "choose", "source_code": "catalog:event_effect_fixture"}],
+                    }, label="移除")],
+                ))
+                event_factor = next(f for f in event.candidates[0].factors if f["code"] == "deck_remove_opportunity")
+                self.assertIn("打击", event_factor["message"])
+                self.assertEqual(event_factor["delta"], shop_factor["delta"])
+                if extra == "BARRICADE":
+                    self.assertTrue(any("keep_block" in g for g in shop.data_gaps))
+
+    def test_removal_lookahead_is_independent_of_screen_id(self):
+        from advisor.deck_edit import DeckEditPolicy
+
+        self.view = next(s for s in load_golden_set()
+                         if s["id"] == "ironclad-f12-stone-armor-boomerang-taunt")["scoring_view"]
+        facts = _targets(STARTER)
+        shop = self.recommend([_candidate("remove", "card_removal", price=75, deck_edit_targets=facts)])
+        edit = DeckEditPolicy(self.repository).recommend(DecisionRequest.create(
+            decision_id="different-seed", decision_type="deck_edit", world=self.world(),
+            candidates=[DecisionCandidate.create(t["target_id"], {
+                "candidate_kind": "deck_edit", "operation": "remove",
+                "entity_id": t["card"], "upgrades": t["upgrades"],
+            }, label=t["card"]) for t in facts["targets"]],
+        ))
+        best = self.row(edit, edit.recommended_candidate_id)
+        self.assertIn(self.repository.find_card(best.label)["name"], shop.candidates[0].factors[0]["message"])
+        self.assertEqual(best.factors[0]["delta"], shop.candidates[0].factors[0]["delta"])
+
+    def test_ambiguous_instance_does_not_block_other_targets(self):
+        deck = [card("STRIKE_IRONCLAD", 4),
+                dict(card("STRIKE_IRONCLAD"), enchantment="SHARP", enchantment_amount=1),
+                *STARTER[1:]]
+        result = self.recommend([
+            _candidate("remove", "card_removal", price=75, deck_edit_targets=_targets(deck)),
+        ], deck=deck)
+        self.assertEqual(result.recommended_candidate_id, "remove")
+        self.assertIn("deck_edit:remove_target_instance_ambiguous", result.data_gaps)
+        self.assertNotIn("打击", result.candidates[0].factors[0]["message"])
+
+    def test_partial_deck_gaps_are_shared_by_scored_offers(self):
+        for extra in ("ANGER", "CASCADE", "AGGRESSION"):
+            with self.subTest(extra=extra):
+                deck = [*STARTER, card(extra)]
+                result = self.recommend([
+                    _candidate("remove", "card_removal", price=75, deck_edit_targets=_targets(deck)),
+                    _candidate("buy", "card", entity_id="SHRUG_IT_OFF", price=40),
+                    _candidate("leave", "leave"),
+                ], deck=deck)
+                self.assertEqual(result.confidence, "low")
+                self.assertTrue(any(extra in g for g in result.data_gaps))
+                for cid in ("remove", "buy"):
+                    row = self.row(result, cid)
+                    self.assertIsNotNone(row.score)
+                    self.assertTrue(any(extra in g for g in row.data_gaps))
+                    self.assertTrue(any(f["code"] == "unmodeled_mechanic" for f in row.factors))
+                self.assertFalse(self.row(result, "leave").data_gaps)
+
+    def test_shop_blocks_removal_when_only_static_estimates_are_available(self):
+        from unittest.mock import patch
+        from advisor.deck_edit_value import DeckRemovalValuer
+
+        request = DecisionRequest.create(
+            decision_id="fallback", decision_type=MERCHANT_CHOICE, world=self.world(),
+            candidates=[_candidate("remove", "card_removal", price=75, deck_edit_targets=_targets(STARTER))],
+        )
+        with patch.object(self.policy.fitness_policy, "deck_context", return_value=(None, ("map_missing",))):
+            valuer = DeckRemovalValuer(request, self.policy.fitness_policy)
+            value = valuer.value("STRIKE_IRONCLAD", 0)
+            self.assertIs(value, valuer.value("STRIKE_IRONCLAD", 0))
+            self.assertEqual(value.value, 10.5)
+            self.assertIn("deck_edit:removal_static_fallback", value.data_gaps)
+            result = self.policy.recommend(request)
+        self.assertEqual(result.confidence, "low")
+        self.assertIn("map_missing", result.data_gaps)
+        self.assertNotIn("deck_edit:removal_static_fallback", result.data_gaps)
+        self.assertIsNone(result.candidates[0].score)
+        self.assertFalse(result.candidates[0].factors)
+
+    def test_only_partial_target_is_scored_with_disclosure(self):
+        deck = [*STARTER, card("ANGER")]
+        targets = _targets(deck)
+        targets["targets"] = targets["targets"][-1:]
+        result = self.recommend([_candidate("remove", "card_removal", price=75, deck_edit_targets=targets)], deck=deck)
+        self.assertIsNotNone(result.candidates[0].score)
+        self.assertIn("deck_edit:partial_removal:ANGER", result.data_gaps)
+        self.assertEqual(result.confidence, "low")
+
+    def test_engine_gaps_do_not_leak_between_offers(self):
+        from unittest.mock import patch
+        from advisor.deck_fitness import DeckContext
+
+        original = DeckContext.score
+
+        def score(context, cards, relics=None):
+            fitness, gaps = original(context, cards, relics)
+            if any(c and c.card_id == "SHRUG_IT_OFF" for c in cards):
+                gaps = (*gaps, "engine:added")
+            return fitness, (*gaps, "engine:shared")
+
+        with patch.object(DeckContext, "score", score):
+            result = self.recommend([
+                _candidate("buy", "card", entity_id="SHRUG_IT_OFF", price=40),
+                _candidate("remove", "card_removal", price=75, deck_edit_targets=_targets(STARTER)),
+            ])
+        self.assertIn("engine:added", self.row(result, "buy").data_gaps)
+        self.assertNotIn("engine:added", self.row(result, "remove").data_gaps)
+        self.assertTrue(all("engine:shared" in row.data_gaps for row in result.candidates))
+        self.assertEqual(result.confidence, "low")
+
     def test_removing_a_curse_beats_leaving(self):
         deck = [*STARTER, card("DOUBT")]
         result = self.recommend(

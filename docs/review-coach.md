@@ -78,6 +78,22 @@ coach ask：
 **自己写循环，不用 LangGraph。** 流程只有固定几步，循环一两百行；步数上限、强制提交、退回修正都要精确控制。
 用 `openai` SDK（DeepSeek 兼容）＋官方 MCP SDK ＋ zod。
 
+### 3.1 证据分级（Evidence Grade A / B / C）与防过度归因纪律
+
+`.run` 游戏历史文件无法精确还原所有现场信息（例如商店商品价格只能按基础稀有度估算，无法得知随机打折、会员卡或快递员等真实成交价）。为避免把估算场景或含机制缺口的决策误判为高置信度失误并触发 AI Coach 过度归因，复盘链路对每条决策（含未评分跳过项）输出确定性的 `evidence_grade`（`"A"` / `"B"` / `"C"`）与中文 `evidence_reason`：
+
+| 证据等级 | 判定条件（确定性、零猜测） | 分级准入硬边界 | 报告与 AI Coach 行为规范 |
+|---|---|---|---|
+| **证据 A（可评价）** | 现场可精确还原（如 `card_reward`、`rest` 等无价格估算）、比较双方完整计分且无削弱可靠性的机制缺口、静态回退或低置信度 | **唯一允许进入 `Tier-1`**（高置信度关键分歧） | 正常展示引擎首选、纯牌组分差与反事实 `what_if`；仍保持平和语气，不直接写“失误”“错误” |
+| **证据 B（估算参考）** | 所有 `kind == "shop"` 决策（按基础稀有度估算价格，不含打折/会员卡等）；或比较双方存在非阻断机制缺口（`data_gaps` 非空 / `fully_scored == False`）、静态回退或置信度为 `"low"` 的决策 | **禁止进入 `Tier-1`**，分歧最高归入 **`Tier-2`**（商店记 `shop_price_estimated`） | 本地与 Coach HTML 卡片醒目标注估算基础价/限制条件，不直接定性为玩家失误；Coach 报告与问答只能提供“参考角度/可能权衡”，**禁止**把估算价当作真实成交价或断言“明显买亏了/犯错” |
+| **证据 C（不评价）** | 未评分（`unscorable_reason` 存在、未建模休息点选项）、关键状态缺失、`engine_top` 缺失、`policy_status` 为 `uncertain`/`insufficient_data` 或玩家选择无法计分（`choice_not_scored`） | **不进入 `Tier-1`**，不作失误评价 | 明确标注缺少关键状态或未完成评分，不作优劣定性或性价比断言 |
+
+**汇总与全链路透传**：
+- `RunReview.summary()` 新增向后兼容字段 `evidence_counts: {"A": ..., "B": ..., "C": ...}`（其中 `C` 汇总已记录未判定项与 `skipped` 未评分项），总计严格等于全对局已评分与未评分决策之和。
+- 本地离线 HTML 报告（`review/html_report.py`）在概览区、详情卡片（含 B 级商店估算基础价醒目提示框）及全楼层账本表格中统一展示 `证据 A` / `证据 B（估算参考）` / `证据 C（不评价）` 徽章与说明。
+- `evidence_grade`、`evidence_reason` 与 `evidence_counts` 经 MCP（`review_run` / `list_decisions` / `get_decision`）完整透传至 `coach/src/report.ts`、`coach/src/ask.ts`（`E0` 概况、`get_decision`、`investigate`）与 `coach/src/critic.ts`。
+- `coach/src/critic.ts` 同时通过 `CRITIC_PROMPT_C1` 第 8 条审查标准与确定性兜底检查 `checkEvidenceGradeClaims()` 拦截越界表达：凡将 B 级估算商店或 C 级决策写成“明显买亏了/犯错/明显失误”或把估算价当成真实成交价的句子，均标记为 `unsupported` 并触发重写或裁剪；不改动 `coach/eval/critic-bench.json` 评测基准。
+
 ## 4. 评估
 
 对局在动手调 prompt 之前就固定切分（种子 28，没看标记）：开发集 10 局、测试集 15 局（含全部 3 局当前版本）。

@@ -104,6 +104,14 @@ NOT_STRICT_LABELS: Mapping[str, str] = {
     "choice_not_scored": "实际选择无法计分",
     "engine_no_pick": "引擎未给出首选",
     "choice_unknown": "记录未明确玩家选择",
+    "shop_price_estimated": "商店价格按基础稀有度估算（仅参考）",
+    "evidence_not_a": "证据等级低于 A（仅参考）",
+}
+
+EVIDENCE_BADGE_META: Mapping[str, Tuple[str, str]] = {
+    "A": ("evidence-a", "证据 A"),
+    "B": ("evidence-b", "证据 B（估算参考）"),
+    "C": ("evidence-c", "证据 C（不评价）"),
 }
 
 SKIPPED_LABELS: Mapping[str, str] = {
@@ -178,6 +186,45 @@ def _not_strict_text(reasons: Sequence[str]) -> str:
     if not reasons:
         return ""
     return "、".join(NOT_STRICT_LABELS.get(r, r) for r in reasons)
+
+
+def _evidence_badge_html(grade: Optional[str], reason: Optional[str] = None) -> str:
+    norm = str(grade or "C").upper()
+    cls, label = EVIDENCE_BADGE_META.get(norm, ("evidence-c", f"证据 {norm}"))
+    title_attr = f' title="{_esc(reason)}"' if reason else ""
+    return f'<span class="evidence-badge {cls}" data-evidence="{_esc(norm)}"{title_attr}>{_esc(label)}</span>'
+
+
+def _render_evidence_callout(record: Mapping[str, Any]) -> str:
+    grade = str(record.get("evidence_grade") or "C").upper()
+    reason = str(record.get("evidence_reason") or "").strip()
+    kind = str(record.get("kind") or "")
+    if grade == "B" and kind == "shop":
+        detail = reason or "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考"
+        return (
+            '<div class="evidence-callout evidence-callout-shop">'
+            '<div class="evidence-callout-title">证据 B（估算参考）· 商店价格为估算基础价</div>'
+            f'<div>{_esc(detail)}。历史记录无法还原真实折扣、会员卡或快递员等成交价差异，'
+            '以下对比仅提供复盘参考角度，不直接定性为玩家失误。</div>'
+            '</div>'
+        )
+    if grade == "B":
+        detail = reason or "含估算、低置信度或未建模机制缺口，仅供参考"
+        return (
+            '<div class="evidence-callout evidence-callout-b">'
+            f'<b>证据 B（估算参考）：</b>{_esc(detail)}。本条最高归入 Tier-2 参考，不升级为高置信度失误。'
+            '</div>'
+        )
+    if grade == "C":
+        detail = reason or "缺少关键状态或未完成评分，不作失误评价"
+        return (
+            '<div class="evidence-callout evidence-callout-c">'
+            f'<b>证据 C（不评价）：</b>{_esc(detail)}。'
+            '</div>'
+        )
+    if reason:
+        return f'<div class="evidence-note"><b>证据 A（可评价）：</b>{_esc(reason)}。</div>'
+    return ""
 
 
 def _skipped_text(reason: str) -> str:
@@ -957,11 +1004,14 @@ def _render_disagreement_card(
     )
 
     tier_cls = "card-tier1" if record.get("tier") == 1 else "card-tier2"
+    evidence_grade = str(record.get("evidence_grade") or "C").upper()
+    evidence_reason = str(record.get("evidence_reason") or "")
     return (
         f'<article class="decision-card {tier_cls}" id="decision-{_esc(decision_id)}" '
-        f'data-tier="{_esc(record.get("tier"))}" data-kind="{_esc(kind)}">'
+        f'data-tier="{_esc(record.get("tier"))}" data-kind="{_esc(kind)}" data-evidence="{_esc(evidence_grade)}">'
         '<div class="card-meta">'
         f'<span class="pill {"pill-accent" if record.get("tier") == 1 else "pill-muted"}">{_esc(tier_label)}</span>'
+        f'{_evidence_badge_html(evidence_grade, evidence_reason)}'
         f'<span>第 {int(record["act"])} 幕 · 第 {int(record["floor"])} 层 · {_esc(kind_cn)}</span>'
         f'<span>生命 {int(record["hp"])}/{int(record["max_hp"])} · 金币 {int(record["gold"])} · 牌组 {int(deck_snapshot["deck_size"])} 张</span>'
         f'<span class="pill pill-outline">{_esc(confidence)}</span>'
@@ -972,6 +1022,7 @@ def _render_disagreement_card(
         f'<div class="vs-gap"><div class="vs-label">牌组分差</div><div class="vs-num mono">{_esc(gap_display)}</div></div>'
         f'<div class="vs-box vs-engine"><div class="vs-label">引擎首选</div><div class="vs-val">{_esc(top_text)}</div></div>'
         '</div>'
+        + _render_evidence_callout(record)
         + not_strict_html
         + _render_card_glossary(review, record, extra_cards)
         + factor_rows_html
@@ -1021,12 +1072,18 @@ def _render_ledger_section(review: RunReview) -> str:
             badge_cls, status_text = _decision_outcome_label(r)
             tier = r.get("tier")
             filter_tier = "tier1" if tier == 1 else ("tier2" if tier == 2 else "other")
+            ev_grade = str(r.get("evidence_grade") or "C").upper()
+            ev_reason = str(r.get("evidence_reason") or "")
             state_str = f'Act {int(r["act"])} · {int(r["hp"])}/{int(r["max_hp"])} HP · {int(r["gold"])}G'
             anchor = f'<a href="#decision-{_esc(ident)}" class="jump-link">F{floor:02d}</a>' if tier in (1, 2) else f"F{floor:02d}"
+            ev_cell = _evidence_badge_html(ev_grade, ev_reason) + (
+                f'<div class="evidence-cell-note">{_esc(ev_reason)}</div>' if ev_reason else ""
+            )
             rows_html.append(
-                f'<tr class="ledger-row row-{badge_cls}" data-kind="{_esc(kind)}" data-filter="{filter_tier}">'
+                f'<tr class="ledger-row row-{badge_cls}" data-kind="{_esc(kind)}" data-filter="{filter_tier}" data-evidence="{_esc(ev_grade)}">'
                 f'<td class="mono">{anchor}</td>'
                 f'<td><span class="kind-badge kind-{_esc(kind)}">{_esc(kind_cn)}</span></td>'
+                f'<td class="evidence-cell">{ev_cell}</td>'
                 f'<td class="muted-cell">{_esc(state_str)}</td>'
                 f'<td class="choice-cell">{_esc(player_str)}</td>'
                 f'<td>{_esc(top_str)}</td>'
@@ -1039,10 +1096,16 @@ def _render_ledger_section(review: RunReview) -> str:
             kind = str(s.get("kind") or "")
             kind_cn = KIND_LABELS.get(kind, kind)
             reason_cn = _skipped_text(str(s.get("reason") or ""))
+            ev_grade = str(s.get("evidence_grade") or "C").upper()
+            ev_reason = str(s.get("evidence_reason") or "缺少关键状态或未完成评分，不作失误评价")
+            ev_cell = _evidence_badge_html(ev_grade, ev_reason) + (
+                f'<div class="evidence-cell-note">{_esc(ev_reason)}</div>' if ev_reason else ""
+            )
             rows_html.append(
-                f'<tr class="ledger-row row-skipped" data-kind="{_esc(kind)}" data-filter="skipped">'
+                f'<tr class="ledger-row row-skipped" data-kind="{_esc(kind)}" data-filter="skipped" data-evidence="{_esc(ev_grade)}">'
                 f'<td class="mono">F{floor:02d}</td>'
                 f'<td><span class="kind-badge kind-{_esc(kind)}">{_esc(kind_cn)}</span></td>'
+                f'<td class="evidence-cell">{ev_cell}</td>'
                 f'<td class="muted-cell">--</td>'
                 f'<td class="muted-cell">--</td>'
                 f'<td class="muted-cell">--</td>'
@@ -1055,11 +1118,14 @@ def _render_ledger_section(review: RunReview) -> str:
         '<section class="section" id="decision-ledger">'
         '<div class="section-head">'
         '<div><h2>全楼层决策明细账本</h2>'
-        '<p class="section-desc">按楼层完整记录选牌、商店与篝火的已评分及未评分决策。商店严格区分实际购买项与“买或离开”一致性。</p></div>'
+        '<p class="section-desc">按楼层完整记录选牌、商店与篝火的已评分及未评分决策。商店严格区分实际购买项与“买或离开”一致性，并按证据 A/B/C 标注可信边界。</p></div>'
         '<div class="filter-bar" role="group" aria-label="筛选决策">'
         '<button type="button" class="filter-btn active" data-mode="all">全部</button>'
         '<button type="button" class="filter-btn" data-mode="tier1">Tier-1 重点</button>'
         '<button type="button" class="filter-btn" data-mode="tier2">Tier-2 分歧</button>'
+        '<button type="button" class="filter-btn" data-mode="grade-A">证据 A</button>'
+        '<button type="button" class="filter-btn" data-mode="grade-B">证据 B</button>'
+        '<button type="button" class="filter-btn" data-mode="grade-C">证据 C</button>'
         '<button type="button" class="filter-btn" data-mode="card_reward">选牌</button>'
         '<button type="button" class="filter-btn" data-mode="shop">商店</button>'
         '<button type="button" class="filter-btn" data-mode="rest">篝火</button>'
@@ -1067,7 +1133,7 @@ def _render_ledger_section(review: RunReview) -> str:
         '</div>'
         '</div>'
         '<div class="table-wrap"><table class="ledger-table">'
-        '<thead><tr><th>楼层</th><th>类型</th><th>当时状态</th><th>玩家实际选择</th><th>引擎首选</th><th class="num">分差</th><th>一致性 / 判定</th></tr></thead>'
+        '<thead><tr><th>楼层</th><th>类型</th><th>证据等级</th><th>当时状态</th><th>玩家实际选择</th><th>引擎首选</th><th class="num">分差</th><th>一致性 / 判定</th></tr></thead>'
         '<tbody>' + "\n".join(rows_html) + '</tbody>'
         '</table></div>'
         '</section>'
@@ -1238,6 +1304,48 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monos
 .pill-accent { background: var(--accent-soft); color: var(--accent); }
 .pill-muted { background: var(--bg-subtle); color: var(--muted); }
 .pill-outline { border: 1px solid var(--line); color: var(--muted); font-weight: 500; }
+.evidence-badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.evidence-a { background: var(--ok-soft); color: var(--ok); }
+.evidence-b { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); }
+.evidence-c { background: var(--bg-subtle); color: var(--muted); border: 1px solid var(--line); }
+.evidence-summary {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  font-size: 12.5px;
+}
+.evidence-summary-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.evidence-summary-item { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.evidence-summary-rule { color: var(--muted); }
+.evidence-callout {
+  margin: 8px 0 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  border-left: 3px solid var(--line);
+  background: var(--bg-subtle);
+}
+.evidence-callout-shop { border-left-color: var(--warn); background: var(--warn-soft); color: var(--fg); }
+.evidence-callout-title { font-weight: 700; color: var(--warn); margin-bottom: 3px; }
+.evidence-callout-b { border-left-color: var(--warn); background: var(--warn-soft); color: var(--fg); }
+.evidence-callout-c { border-left-color: var(--muted); background: var(--bg-subtle); color: var(--muted); }
+.evidence-note { margin: 6px 0 8px; font-size: 12.5px; color: var(--muted); }
+.evidence-cell { min-width: 140px; }
+.evidence-cell-note { margin-top: 3px; font-size: 11.5px; color: var(--muted); line-height: 1.35; }
 .decision-card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -1380,10 +1488,12 @@ REPORT_JS = """
       rows.forEach(function(row) {
         var kind = row.getAttribute("data-kind");
         var filt = row.getAttribute("data-filter");
+        var ev = row.getAttribute("data-evidence");
         var show = (
           mode === "all" ||
           mode === filt ||
-          mode === kind
+          mode === kind ||
+          mode === ("grade-" + ev)
         );
         row.style.display = show ? "" : "none";
       });
@@ -1429,6 +1539,10 @@ def render_review_html(
     tier1_ids = list(summary.get("tier1") or ())
     tier2_ids = list(summary.get("tier2") or ())
     skipped_count = len(review.skipped)
+    evidence_counts = summary.get("evidence_counts") or {}
+    ev_a = int(evidence_counts.get("A", 0))
+    ev_b = int(evidence_counts.get("B", 0))
+    ev_c = int(evidence_counts.get("C", 0))
 
     # Decide which disagreement cards receive deterministic what_if probes.
     what_if_budget = MAX_WHAT_IF_DECISIONS
@@ -1484,7 +1598,7 @@ def render_review_html(
         '<section class="section" id="tier1-flags">'
         '<div class="section-head">'
         f'<div><h2>重点分歧反事实卡片 · Tier-1（{len(tier1_cards)}）</h2>'
-        '<p class="section-desc">仅列出双方完整计分、引擎把握非低且纯牌组分差明显的关键抉择；措辞只呈现引擎视角，不替代玩家流派意图。</p></div>'
+        '<p class="section-desc">仅列出证据 A（可准确还原且双方完整计分）、引擎把握非低且纯牌组分差明显的关键抉择；措辞只呈现引擎视角，不替代玩家流派意图。</p></div>'
         '</div>'
         + ("".join(tier1_cards) if tier1_cards else '<div class="empty-card">本局未发现引擎高把握且分差明显的 Tier-1 分歧。</div>')
         + '</section>'
@@ -1494,7 +1608,7 @@ def render_review_html(
         '<section class="section" id="tier2-flags">'
         '<div class="section-head">'
         f'<div><h2>其他分歧附录 · Tier-2（{len(tier2_cards)}）</h2>'
-        '<p class="section-desc">含分差较小、引擎把握较低或部分效果未建模的分歧，供参考并诚实标注限制原因。</p></div>'
+        '<p class="section-desc">含分差较小、引擎把握较低、商店估算基础价（证据 B）或部分效果未建模的分歧，仅供复盘参考，不直接定性为玩家失误。</p></div>'
         '</div>'
         + ("".join(tier2_cards) if tier2_cards else '<div class="empty-card">本局无额外的 Tier-2 分歧记录。</div>')
         + '</section>'
@@ -1551,8 +1665,16 @@ def render_review_html(
         f'<div class="kpi-sub">{_esc("；".join(shop_note_parts[1:]) if len(shop_note_parts) > 1 else "商店仅按消费或离开判定一致")}</div>'
         "</div>"
         "</div>"
+        '<div class="evidence-summary" id="evidence-overview">'
+        '<div class="evidence-summary-counts">'
+        f'<span class="evidence-summary-item">{_evidence_badge_html("A", "现场可准确还原且完整计分")} <span class="mono">{ev_a}</span></span>'
+        f'<span class="evidence-summary-item">{_evidence_badge_html("B", "估算价/机制缺口/低置信度，仅供参考")} <span class="mono">{ev_b}</span></span>'
+        f'<span class="evidence-summary-item">{_evidence_badge_html("C", "未评分或缺少关键状态，不作失误评价")} <span class="mono">{ev_c}</span></span>'
+        '</div>'
+        '<div class="evidence-summary-rule">仅证据 A 可进入 Tier-1；商店按基础稀有度估算价格（证据 B）最高列 Tier-2 参考；证据 C 不作失误评价。</div>'
+        '</div>'
         '<div class="banner">说明：本报告完全由本地确定性 <code>deck_fitness</code> 评分引擎即时计算生成，不调用网络或外部模型。'
-        '推荐分代表当前牌组面对后续战斗需求的适合度而非绝对胜率；未建模卡牌/药水效果已在对应卡片中明确标注。</div>'
+        '推荐分代表当前牌组面对后续战斗需求的适合度而非绝对胜率；未建模卡牌/药水效果与商店基础价估算均已按证据 A/B/C 明确标注。</div>'
         + version_banner
         + warnings_banner
         + "</header>\n"
@@ -1566,7 +1688,7 @@ def render_review_html(
         + "\n"
         + '<footer>'
         + f'<span>STS2 Guide 赛后复盘 · 引擎数据本地只读运行 · 耗时 {total_ms:.1f} ms</span>'
-        + f'<span>Tier-1: {len(tier1_ids)} · Tier-2: {len(tier2_ids)} · 未评分: {skipped_count}</span>'
+        + f'<span>Tier-1: {len(tier1_ids)} · Tier-2: {len(tier2_ids)} · 未评分: {skipped_count} · 证据 A/B/C: {ev_a}/{ev_b}/{ev_c}</span>'
         + "</footer>\n"
         + "</div>\n"
         + f"<script>{REPORT_JS}</script>\n"

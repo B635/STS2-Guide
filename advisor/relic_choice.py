@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 from advisor.deck_fitness import _roll_rarity
@@ -89,6 +89,7 @@ class RelicChoiceValuer:
         context, context_gaps = self.policy.deck_context(request)
         if context is None:
             return None, {}, tuple(context_gaps)
+        context_gaps = (*context_gaps, *context.gaps)
         params = self.repository.mechanic_constant(PARAMETERS_KEY)
         exchange = self.repository.mechanic_constant(EXCHANGE_KEY)
         if isinstance(params, Mapping) and isinstance(exchange, Mapping):
@@ -97,14 +98,17 @@ class RelicChoiceValuer:
         parameter_gaps = _parameter_gaps(params)
         if parameter_gaps:
             return None, {}, (*context_gaps, *parameter_gaps)
-        cache: Dict[tuple, float] = {}
+        cache: Dict[tuple, tuple] = {}
+        engine_gaps = {}
 
         def score(cards: Sequence[Optional[CardProfile]], relics: Sequence[RelicProfile]) -> float:
             # The engine's result depends on which cards and relics there are, not their order.
             key = (tuple(sorted(map(id, cards))), tuple(sorted(r.relic_id for r in relics)))
             if key not in cache:
-                cache[key] = context.score(cards, relics)[0].raw
-            return cache[key]
+                cache[key] = context.score(cards, relics)
+            result, gaps = cache[key]
+            engine_gaps.update(dict.fromkeys(gaps))
+            return result.raw
 
         run = _Run(self, request, context, params, score)
         # The current deck on the same scale as an option's ``raw``: looking ahead
@@ -114,8 +118,14 @@ class RelicChoiceValuer:
             request, {"option": list(context.deck)}, lambda cards: score(cards, relics), context.needs, context.params,
         )
         baseline = ahead.get("option", score(context.deck, relics))
-        values = {relic_id: run.value(relic_id, dict(option_params or {})) for relic_id, option_params in options}
-        return baseline, values, tuple(context_gaps)
+        shared = tuple(dict.fromkeys((*context_gaps, *engine_gaps)))
+        values = {}
+        for relic_id, option_params in options:
+            engine_gaps.clear()
+            value = run.value(relic_id, dict(option_params or {}))
+            added = (gap for gap in engine_gaps if gap not in shared)
+            values[relic_id] = replace(value, gaps=tuple(dict.fromkeys((*value.gaps, *added))))
+        return baseline, values, shared
 
 
 class _Run:

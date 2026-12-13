@@ -24,6 +24,8 @@ const NOT_STRICT: Record<string, string> = {
   choice_not_scored: "你的选择没法评分",
   engine_no_pick: "引擎没给出建议",
   choice_unknown: "记录里看不出你的选择",
+  shop_price_estimated: "商店价格按基础稀有度估算（仅参考）",
+  evidence_not_a: "证据等级低于 A（仅参考）",
 };
 
 export function notStrictLabel(reasons: string[]): string {
@@ -42,3 +44,14 @@ export function skippedLabel(reason: string): string {
 }
 
 export const KIND_LABELS: Record<string, string> = { card_reward: "选牌", rest: "休息点", shop: "商店" };
+
+export const EVIDENCE_GRADE_LABELS: Record<string, string> = {
+  A: "证据 A",
+  B: "证据 B（估算参考）",
+  C: "证据 C（不评价）",
+};
+
+export function evidenceGradeLabel(grade?: string | null): string {
+  if (!grade) return "-";
+  return EVIDENCE_GRADE_LABELS[grade] ?? `证据 ${grade}`;
+}

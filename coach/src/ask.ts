@@ -139,8 +139,8 @@ const LEAD_TOOLS: Tool[] = [
 ];
 
 /** What the engine can and cannot answer; the lead and the critic both get it. */
-export const SCOPE = `引擎能回答的：这局每个选牌、商店（只比较买或离开）、休息点（升级价值只算得到下限，把握很低）决定上，引擎的首选、玩家的选择、分差和原因；每次选牌时牌组每回合的输出、防御等数值和这一幕的需求（deck_trend）；卡牌和遗物的说明。
-引擎不能回答的：战斗过程（打出多少伤害、为什么输掉某场战斗、出牌顺序）、地图路线、事件、药水的使用、引擎没法评分的决定（E0 的 not_scored），以及别的对局的细节。`;
+export const SCOPE = `引擎能回答的：这局每个选牌、商店（只比较买或离开，且历史价格按基础稀有度估算，不含打折/会员卡/快递员等真实成交价，属证据 B 仅参考）、休息点（升级价值只算得到下限，把握很低）决定上，引擎的首选、玩家的选择、分差和原因；每次选牌时牌组每回合的输出、防御等数值和这一幕的需求（deck_trend）；卡牌和遗物的说明。
+引擎不能回答的：战斗过程（打出多少伤害、为什么输掉某场战斗、出牌顺序）、地图路线、事件、药水的使用、商店真实成交价/折扣、引擎没法评分或证据 C 级（不评价）的决定（E0 的 not_scored 或 evidence_grade 为 C），以及别的对局的细节。`;
 
 export const LEAD_PROMPT = `你是《杀戮尖塔 2》的赛后复盘助手，正在和玩家聊他打完的一局。你根据一个确定性评分引擎的结果回答他的问题。
 
@@ -158,6 +158,10 @@ ${SCOPE}
 - 简体中文，简短（一般不超过 200 字），先给结论再给理由。纯文字，不用 Markdown 的粗体或标题；要列点就用“- ”开头。
 - 只说工具结果里有的事。数字、卡牌和遗物名称照抄工具结果；不要自己相加、相减或数个数（E0 的 stats 里已有的计数可以用）。
 - 引擎的看法只是一种意见：在这位玩家以往的对局里，它和玩家的选择大约一半一致（这一局的一致数见 E0 的 run.engine_agrees）。语气平和，不要说“失误”“错误”。
+- 严格遵守证据分级（E0 与工具结果中的 evidence_grade / evidence_reason）：
+  - 证据 A（可评价）：可正常转述引擎的首选、分差与原因（仍保持平和语气，不说“失误”“错误”）。
+  - 证据 B（估算参考，如按基础稀有度估算价格的商店，不含打折/会员卡等，或含未建模机制缺口/低置信度）：只能提供“参考角度/可能权衡”，并明确说明估算或局限；禁止把估算价当作真实成交价，也禁止断言玩家“明显买亏了”“买亏了”“犯错”。
+  - 证据 C（不评价，含 not_scored 或缺少关键状态/未完成评分）：不作优劣或对错评价，直接说明缺少关键状态或未完成评分，无法据此判断。
 - 不要写决定编号（例如 F15-card）、卡牌或遗物的英文 ID、因子代码、工具名（例如 what_if，要说“把当时的牌组改一改再重新计分”）、E1 这类编号；说“第 15 层的选牌”，卡牌用中文名。
 - 玩家笔记来自以往对局，只在相关时提一句。
 - 查不到依据的，就说引擎的结果里看不出来。
@@ -261,6 +265,15 @@ function stats(rows: DecisionRow[]) {
 
 /** E0: everything about the run the lead needs for any question, built by the program. */
 export function overview(summary: RunSummary, decisions: DecisionList, notes: PlayerNote[]): unknown {
+  const evidenceCounts =
+    summary.evidence_counts ??
+    (decisions.decisions.some((d) => d.evidence_grade) || decisions.skipped.some((s) => s.evidence_grade)
+      ? {
+          A: decisions.decisions.filter((d) => d.evidence_grade === "A").length,
+          B: decisions.decisions.filter((d) => d.evidence_grade === "B").length,
+          C: decisions.decisions.filter((d) => d.evidence_grade === "C").length + decisions.skipped.length,
+        }
+      : undefined);
   return {
     // The engine's own words for what it measures: answers may use them freely.
     dimensions: ["前期输出", "群伤", "防御", "成长", "循环", "能量", "每回合", "需求"],
@@ -271,13 +284,22 @@ export function overview(summary: RunSummary, decisions: DecisionList, notes: Pl
       engine_agrees: `${summary.agreement.agree}/${summary.agreement.judged}`,
       engine_agrees_in_earlier_runs: "约一半",
     },
-    stats: stats(decisions.decisions),
+    stats: {
+      ...stats(decisions.decisions),
+      ...(evidenceCounts ? { evidence_counts: evidenceCounts } : {}),
+    },
     decisions: decisions.decisions.map((d) => ({
       id: d.id, act: d.act, floor: d.floor, kind: KIND_LABELS[d.kind] ?? d.kind,
       player: d.chosen_name ?? (d.chosen === "bought_unscored" ? "已购买（未计分项）" : d.chosen),
       engine: d.engine_top_name ?? d.engine_top, gap: d.gap, verdict: verdictLabel(d),
+      ...(d.evidence_grade ? { evidence_grade: d.evidence_grade } : {}),
+      ...(d.evidence_reason ? { evidence_reason: d.evidence_reason } : {}),
     })),
-    not_scored: decisions.skipped.map((s) => ({ id: s.id, floor: s.floor, kind: KIND_LABELS[s.kind] ?? s.kind, reason: skippedLabel(s.reason) })),
+    not_scored: decisions.skipped.map((s) => ({
+      id: s.id, floor: s.floor, kind: KIND_LABELS[s.kind] ?? s.kind, reason: skippedLabel(s.reason),
+      ...(s.evidence_grade ? { evidence_grade: s.evidence_grade } : {}),
+      ...(s.evidence_reason ? { evidence_reason: s.evidence_reason } : {}),
+    })),
     // Only other runs: this run's own flags are in `decisions` already, and mixing them confused the critic.
     player_notes_from_earlier_runs: notes.filter((n) => n.run_id !== summary.run_id).map(noteLine),
   };
@@ -355,10 +377,14 @@ export function quotes(issue: CriticIssue, sentence: string): boolean {
 }
 
 function compactDetail(detail: DecisionDetail, row: DecisionRow | undefined): unknown {
+  const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
+  const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
   return {
     id: detail.id, kind: KIND_LABELS[detail.kind] ?? detail.kind, act: detail.act, floor: detail.floor, hp: detail.hp, max_hp: detail.max_hp, gold: detail.gold,
     player: detail.chosen, engine: detail.engine_top, confidence: detail.confidence, gap: detail.gap,
     verdict: row ? verdictLabel(row) : undefined,
+    ...(evidenceGrade ? { evidence_grade: evidenceGrade } : {}),
+    ...(evidenceReason ? { evidence_reason: evidenceReason } : {}),
     options: detail.options.slice(0, 5).map((o) => ({
       id: o.id, name: o.name, deck_score: o.deck_score, rank: o.rank, fully_scored: o.fully_scored,
       factors: o.factors.filter((f) => f.message).map((f) => f.message),
@@ -401,10 +427,14 @@ function report(detail: DecisionDetail, subject: Subject, result: FlagResult, ro
     | { factors?: Array<{ factor: string; a_message: string | null; b_message: string | null }> }
     | undefined;
   const f = result.status === "verified" ? result.finding : undefined;
+  const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
+  const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
   return {
     decision_id: detail.id,
     where: `第 ${detail.act} 幕第 ${detail.floor} 层${KIND_LABELS[detail.kind] ?? detail.kind}`,
     verdict: row ? verdictLabel(row) : undefined,
+    ...(evidenceGrade ? { evidence_grade: evidenceGrade } : {}),
+    ...(evidenceReason ? { evidence_reason: evidenceReason } : {}),
     headline: head,
     comparison: (compared?.factors ?? []).slice(0, 3).map((x) => ({
       aspect: factorLabel(x.factor), [name(subject.pair.a)]: x.a_message, [name(subject.pair.b)]: x.b_message,
@@ -496,7 +526,13 @@ export async function ask(ctx: AskContext, session: Session, question: string, o
         return { ...(cached.result as object), note_cached: `已在 ${cached.id} 查过` };
       }
       const skipped = session.decisions.skipped.find((s) => s.id === id);
-      if (skipped) return unavailable(id, `这个决定引擎没法评分：${skippedLabel(skipped.reason)}`);
+      if (skipped) {
+        return {
+          ...(unavailable(id, `这个决定引擎没法评分：${skippedLabel(skipped.reason)}`) as object),
+          evidence_grade: skipped.evidence_grade ?? "C",
+          ...(skipped.evidence_reason ? { evidence_reason: skipped.evidence_reason } : {}),
+        };
+      }
       if (investigatorsUsed >= MAX_INVESTIGATORS) {
         trace.event("investigate.over_budget", id, { question: label });
         return unavailable(id, `investigator budget of ${MAX_INVESTIGATORS} per question used`);
@@ -521,16 +557,35 @@ export async function ask(ctx: AskContext, session: Session, question: string, o
               : detail.gap !== null
                 ? headline(detail)
                 : undefined;
-        return { ...unavailable(id, NO_SUBJECT[subject.reason] ?? subject.reason) as object, headline: fallbackHead };
+        const row = rows.get(id);
+        const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
+        const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
+        return {
+          ...(unavailable(id, NO_SUBJECT[subject.reason] ?? subject.reason) as object),
+          headline: fallbackHead,
+          ...(evidenceGrade ? { evidence_grade: evidenceGrade } : {}),
+          ...(evidenceReason ? { evidence_reason: evidenceReason } : {}),
+        };
       }
       const slot = { decision: id, status: "running", relation: subject.relation, cached: false };
       answer.investigators.push(slot);
       const row = rows.get(id);
+      const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
+      const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
+      const noteParts: string[] = [];
+      if (subject.relation === "disagree" && row && row.not_strict_because.length > 0) {
+        noteParts.push(notStrictLabel(row.not_strict_because));
+      }
+      if (evidenceGrade === "B") {
+        noteParts.push(
+          `证据 B（估算参考：${evidenceReason ?? "含估算或未建模缺口，仅供参考"}），只能给出参考角度/可能权衡，禁止断言真实成交价或玩家犯错`,
+        );
+      }
       const result = await trace.span(
         "investigate", id,
         () => investigate(ctx, session.summary, detail, subject, {
           focus,
-          ...(subject.relation === "disagree" && row ? { note: notStrictLabel(row.not_strict_because) } : {}),
+          ...(noteParts.length > 0 ? { note: noteParts.join("；") } : {}),
         }),
         (r) => ({ question: label, relation: subject.relation, status: r.status, tool_calls: r.toolCalls, repairs: r.repairs, cost_usd: r.usage.cost_usd, errors: r.errors }),
       );

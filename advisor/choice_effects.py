@@ -337,6 +337,7 @@ class AssessmentDraft:
     # no reviewed fact): shown as unscored, never ranked.
     unscored: bool = False
     preferences: ScoringPreferences = DEFAULT_SCORING_PREFERENCES
+    tie_break: tuple = ()
 
     def add(
         self,
@@ -407,6 +408,7 @@ def finalize_recommendation(
         ),
         key=lambda draft: (
             -float(draft.score),
+            draft.tie_break,
             int(draft.candidate.display_index or 0),
         ),
     )

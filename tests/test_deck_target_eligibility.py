@@ -178,7 +178,10 @@ class DeckTargetEligibilityTests(unittest.TestCase):
             deck=[{"card": "STRIKE_IRONCLAD", "upgrades": 0, "count": 1},
                   {"card": "STRIKE_IRONCLAD", "upgrades": 1, "count": 3}],
         )
-        self.assertEqual(result.data_gaps, ())
+        self.assertEqual(
+            [gap for gap in result.data_gaps if gap.startswith("deck_edit:")],
+            ["deck_edit:removal_static_fallback"],
+        )
         factor = next(f for f in result.candidates[0].factors
                       if f["code"] == "deck_remove_opportunity")
         self.assertEqual(factor["delta"], 7.5)

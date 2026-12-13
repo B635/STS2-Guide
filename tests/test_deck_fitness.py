@@ -2259,6 +2259,44 @@ class FoolMechanicsTests(unittest.TestCase):
         situation = Situation(turns, 0.0, 10.0, {"MONSTER": 1.0}, 1.0, 0, arrow_slots=arrow_slots)
         return deck_capabilities(list(cards), list(relics), situation, params)[0]
 
+    def test_damage_triggers_follow_actual_shots(self):
+        shot = self.profile("FOOLISH_SHOT")[0]
+        venom = self.profile("ENVENOM")[0]
+        gains = [
+            self.fight([shot, venom], arrow_slots=n)["frontload"]
+            - self.fight([shot], arrow_slots=n)["frontload"]
+            for n in range(3)
+        ]
+        self.assertEqual(gains[0], 0.0)
+        self.assertGreater(gains[1], 0.0)
+        self.assertAlmostEqual(gains[2], 2 * gains[1])
+
+    def test_pet_hit_trigger_needs_a_live_pet(self):
+        from dataclasses import replace
+
+        poke = self.profile("POKE")[0]
+        venom = self.profile("ENVENOM")[0]
+        power, = venom.powers
+        trigger, = power.mechanics
+        pet_filter = {**trigger["filter"], "dealer": "owner_or_owner_pet"}
+        pet_power = replace(power, mechanics=({**trigger, "filter": pet_filter},))
+        pet_venom = replace(venom, powers=(pet_power,))
+        self.assertEqual(self.fight([poke, pet_venom])["frontload"], 0.0)
+        relics = [self.relic("BOUND_PHYLACTERY")[0]]
+        self.assertGreater(self.fight([poke, pet_venom], relics)["frontload"],
+                           self.fight([poke, venom], relics)["frontload"])
+
+    def test_no_kill_rewards_from_an_unfired_shot(self):
+        shot = self.profile("FOOLISH_SHOT")[0]
+        horn = self.relic("GREMLIN_HORN")[0]
+        for slots in (0, 1):
+            base = self.fight([shot], arrow_slots=slots)
+            with_horn = self.fight([shot], [horn], arrow_slots=slots)
+            if slots:
+                self.assertGreater(with_horn["energy"], base["energy"])
+            else:
+                self.assertEqual(with_horn, base)
+
     def test_arrow_shots_require_arrow_slots_and_benefit_from_quiver_and_dislodge(self):
         shot, gaps = self.profile("FOOLISH_SHOT")
         self.assertEqual(gaps, ())
@@ -2483,3 +2521,207 @@ class FoolMechanicsTests(unittest.TestCase):
         self.assertGreater(ea_gain, 1.2)
 
 
+class Wave2GenericPrimitivesTests(unittest.TestCase):
+    """Regression coverage for Wave 2 P1-C generic mechanic primitives."""
+
+    @classmethod
+    def setUpClass(cls):
+        DeckFitnessPolicyTests.setUpClass()
+        cls.repository = DeckFitnessPolicyTests.repository
+
+    @classmethod
+    def tearDownClass(cls):
+        DeckFitnessPolicyTests.tearDownClass()
+
+    def profile(self, card_id, upgrades=0):
+        from advisor.deck_mechanics import card_profile
+
+        return card_profile(self.repository, card_id, upgrades)
+
+    def relic(self, relic_id):
+        from advisor.deck_mechanics import relic_profile
+
+        return relic_profile(self.repository, relic_id)
+
+    def fight(self, cards, relics=(), *, incoming_attack=10.0, extra_enemies=0.0, turns=6.0, player_frail=0.0):
+        from advisor.deck_fitness import PARAMETERS_KEY
+        from advisor.deck_mechanics import Situation, deck_capabilities
+
+        params = self.repository.mechanic_constant(PARAMETERS_KEY)
+        situation = Situation(
+            turns, extra_enemies, incoming_attack, {"MONSTER": 1.0}, 1.0, 0,
+            player_frail=player_frail,
+        )
+        return deck_capabilities(list(cards), list(relics), situation, params)[0]
+
+    @staticmethod
+    def without(card_obj, kind):
+        return replace(card_obj, effects=tuple(e for e in card_obj.effects if e["kind"] != kind))
+
+    def test_choice_upgraded_resolves_true_grit_without_gaps(self):
+        base, base_gaps = self.profile("TRUE_GRIT", 0)
+        upgraded, up_gaps = self.profile("TRUE_GRIT", 1)
+        self.assertEqual(base_gaps, ())
+        self.assertEqual(up_gaps, ())
+        self.assertEqual(
+            next(e["choice"] for e in base.effects if e["kind"] == "exhaust_other"),
+            "random",
+        )
+        self.assertEqual(
+            next(e["choice"] for e in upgraded.effects if e["kind"] == "exhaust_other"),
+            "choose",
+        )
+        deck = [self.profile("STRIKE_IRONCLAD")[0]] * 4
+        self.assertGreater(
+            self.fight(deck + [upgraded])["defense"],
+            self.fight(deck + [base])["defense"],
+        )
+
+    def test_unpowered_damage_ignores_strength_and_vulnerable(self):
+        cap, gaps = self.profile("CAPTURE_SPIRIT", 0)
+        _, up_gaps = self.profile("CAPTURE_SPIRIT", 1)
+        self.assertEqual((gaps, up_gaps), ((), ()))
+        self.assertFalse(any("effect_key:powered" in g for g in gaps))
+
+        defends = [self.profile("DEFEND_NECROBINDER")[0]] * 4
+        strike = self.profile("STRIKE_NECROBINDER")[0]
+        vajra = self.relic("VAJRA")[0]
+        marbles = self.relic("BAG_OF_MARBLES")[0]
+
+        cap_base = self.fight([cap] + defends)["frontload"]
+        self.assertGreater(cap_base, 0.0)
+        self.assertAlmostEqual(self.fight([cap] + defends, [vajra])["frontload"], cap_base, places=9)
+        self.assertAlmostEqual(self.fight([cap] + defends, [marbles])["frontload"], cap_base, places=9)
+
+        strike_base = self.fight([strike] + defends)["frontload"]
+        self.assertGreater(self.fight([strike] + defends, [vajra])["frontload"], strike_base)
+        self.assertGreater(self.fight([strike] + defends, [marbles])["frontload"], strike_base)
+
+    def test_amount_from_damage_dealt_applies_matching_doom_for_blight_strike(self):
+        blight, gaps = self.profile("BLIGHT_STRIKE", 0)
+        self.assertFalse(any("amount_from" in g or "amount_text" in g for g in gaps), gaps)
+
+        defends = [self.profile("DEFEND_NECROBINDER")[0]] * 4
+        vajra = self.relic("VAJRA")[0]
+        no_doom = self.without(blight, "apply_power")
+
+        with_doom = self.fight([blight] + defends)["frontload"]
+        plain_hit = self.fight([no_doom] + defends)["frontload"]
+        self.assertAlmostEqual(with_doom, 2.0 * plain_hit, places=6)
+
+        boosted_doom = self.fight([blight] + defends, [vajra])["frontload"]
+        boosted_hit = self.fight([no_doom] + defends, [vajra])["frontload"]
+        self.assertGreater(boosted_doom, with_doom)
+        self.assertAlmostEqual(boosted_doom, 2.0 * boosted_hit, places=6)
+
+    def test_target_intends_attack_gates_go_for_the_eyes_weak(self):
+        gfte, gaps = self.profile("GO_FOR_THE_EYES", 0)
+        self.assertFalse(any("target_intends_attack" in g for g in gaps), gaps)
+
+        strikes = [self.profile("STRIKE_DEFECT")[0]] * 4
+        no_weak = self.without(gfte, "apply_power")
+
+        self.assertAlmostEqual(
+            self.fight([gfte] + strikes, incoming_attack=0.0)["defense"],
+            0.0,
+            places=9,
+        )
+        self.assertAlmostEqual(
+            self.fight([no_weak] + strikes, incoming_attack=10.0)["defense"],
+            0.0,
+            places=9,
+        )
+        self.assertGreater(
+            self.fight([gfte] + strikes, incoming_attack=10.0)["defense"],
+            0.0,
+        )
+
+    def test_plating_relic_gorget_grants_unpowered_defense_without_gaps(self):
+        gorget, gaps = self.relic("GORGET")
+        self.assertEqual(gaps, ())
+        self.assertEqual([u.power_id for u in gorget.powers], ["PLATING"])
+
+        strikes = [self.profile("STRIKE_IRONCLAD")[0]] * 5
+        base_def = self.fight(strikes)["defense"]
+        gorget_def = self.fight(strikes, [gorget])["defense"]
+        frail_def = self.fight(strikes, [gorget], player_frail=1.0)["defense"]
+        self.assertEqual(base_def, 0.0)
+        self.assertGreater(gorget_def, 0.0)
+        self.assertAlmostEqual(frail_def, gorget_def, places=9)
+
+    def test_card_generated_and_power_applied_triggers_require_matching_sources(self):
+        smokestack, smoke_gaps = self.profile("SMOKESTACK", 0)
+        shroud, shroud_gaps = self.profile("SHROUD", 0)
+        self.assertEqual((smoke_gaps, shroud_gaps), ((), ()))
+
+        blank_smoke = replace(smokestack, powers=())
+        defends = [self.profile("DEFEND_DEFECT")[0]] * 3
+        blade_dance = self.profile("BLADE_DANCE")[0]
+        turbo = self.profile("TURBO")[0]
+
+        # Smokestack triggers only on owner-created Status cards (not plain decks or Shivs).
+        self.assertAlmostEqual(
+            self.fight(defends + [smokestack], extra_enemies=1.0)["frontload"],
+            self.fight(defends + [blank_smoke], extra_enemies=1.0)["frontload"],
+            places=9,
+        )
+        self.assertAlmostEqual(
+            self.fight(defends + [blade_dance, smokestack], extra_enemies=1.0)["frontload"],
+            self.fight(defends + [blade_dance, blank_smoke], extra_enemies=1.0)["frontload"],
+            places=9,
+        )
+        smoke_with_turbo = self.fight(defends + [turbo, smokestack], extra_enemies=1.0)
+        blank_with_turbo = self.fight(defends + [turbo, blank_smoke], extra_enemies=1.0)
+        self.assertGreater(smoke_with_turbo["frontload"], blank_with_turbo["frontload"])
+        self.assertGreater(smoke_with_turbo["aoe"], blank_with_turbo["aoe"])
+
+        # Shroud triggers only when the owner applies Doom (not plain decks or Vulnerable).
+        blank_shroud = replace(shroud, powers=())
+        strikes = [self.profile("STRIKE_NECROBINDER")[0]] * 3
+        bash = self.profile("BASH")[0]
+        blight = self.profile("BLIGHT_STRIKE")[0]
+        self.assertAlmostEqual(
+            self.fight(strikes + [shroud])["defense"],
+            self.fight(strikes + [blank_shroud])["defense"],
+            places=9,
+        )
+        self.assertAlmostEqual(
+            self.fight(strikes + [bash, shroud])["defense"],
+            self.fight(strikes + [bash, blank_shroud])["defense"],
+            places=9,
+        )
+        self.assertGreater(
+            self.fight(strikes + [blight, shroud])["defense"],
+            self.fight(strikes + [blight, blank_shroud])["defense"],
+        )
+
+    def test_structured_move_card_primitives_have_no_gaps_and_improve_cycle(self):
+        for cid in ("COSMIC_INDIFFERENCE", "PHOTON_CUT", "LOCKED_IN"):
+            for upgrades in (0, 1):
+                _, gaps = self.profile(cid, upgrades)
+                self.assertEqual(gaps, (), (cid, upgrades))
+
+        cosmic = self.profile("COSMIC_INDIFFERENCE", 0)[0]
+        photon = self.profile("PHOTON_CUT", 0)[0]
+        locked = self.profile("LOCKED_IN", 0)[0]
+        regent_deck = [self.profile("STRIKE_REGENT")[0]] * 5 + [self.profile("DEFEND_REGENT")[0]] * 4
+
+        # Discard-to-top-of-draw adds positive cycle value over plain block.
+        self.assertGreater(
+            self.fight(regent_deck + [cosmic])["cycle"],
+            self.fight(regent_deck + [self.without(cosmic, "top_deck")])["cycle"],
+        )
+        # Draw + hand-to-top-of-draw yields net positive cycle, below an unrestricted draw.
+        photon_cycle = self.fight(regent_deck + [photon])["cycle"]
+        no_top_cycle = self.fight(regent_deck + [self.without(photon, "top_deck")])["cycle"]
+        plain_attack_cycle = self.fight(
+            regent_deck + [self.without(self.without(photon, "top_deck"), "draw")]
+        )["cycle"]
+        self.assertGreater(photon_cycle, plain_attack_cycle)
+        self.assertLess(photon_cycle, no_top_cycle)
+
+        # Filtered draw-pile tutor (Locked In) adds cycle only when matching Shoot cards exist.
+        strikes = [self.profile("STRIKE_FOOL")[0]] * 7
+        shots = [self.profile("FOOLISH_SHOT")[0]] * 2
+        self.assertAlmostEqual(self.fight(strikes + [locked])["cycle"], 0.0, places=9)
+        self.assertGreater(self.fight(strikes[:5] + shots + [locked])["cycle"], 0.0)

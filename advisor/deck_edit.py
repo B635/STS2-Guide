@@ -6,7 +6,7 @@ from advisor.choice_effects import (
     ChoiceEffect,
     finalize_recommendation,
 )
-from advisor.deck_edit_value import DeckUpgradeValuer, score_deck_effect
+from advisor.deck_edit_value import DeckUpgradeValuer, apply_opportunity, score_deck_effect
 from advisor.deck_fitness import DeckFitnessPolicy
 from advisor.decision_core import DecisionRequest, Recommendation
 from storage.relational import RelationalRepository
@@ -41,6 +41,7 @@ class DeckEditPolicy:
         operation_mismatch = len(operations) > 1
         upgrade_valuer = DeckUpgradeValuer(request, self.fitness_policy)
         drafts: list[AssessmentDraft] = []
+        removals = []
         for candidate in request.candidates:
             draft = AssessmentDraft(candidate, preferences=self.preferences)
             drafts.append(draft)
@@ -90,6 +91,10 @@ class DeckEditPolicy:
                        for entry in request.world.deck):
                 draft.gap("deck_edit:targets_state_mismatch")
                 continue
+            if operation == "remove":
+                draft.tie_break = (entity_id, upgrades)
+                removals.append(draft)
+                continue
             score_deck_effect(
                 draft,
                 ChoiceEffect(
@@ -104,6 +109,20 @@ class DeckEditPolicy:
                 self.repository,
                 upgrades=upgrade_valuer,
             )
+        if removals:
+            choices = upgrade_valuer.removals.choices(d.tie_break for d in removals)
+            for draft in removals:
+                opportunity = choices[draft.tie_break]
+                if opportunity.value is None and opportunity.target_id is not None:
+                    draft.unscored = True
+                    for gap in opportunity.data_gaps:
+                        draft.gap(gap, blocking=False)
+                    draft.add(
+                        "unmodeled_mechanic", 0.0, "无法可靠估算此牌的移除收益，暂不参与排序。",
+                        "data_completeness",
+                    )
+                else:
+                    apply_opportunity(draft, opportunity, self.fitness_policy, choose=False)
         return finalize_recommendation(
             request,
             drafts,

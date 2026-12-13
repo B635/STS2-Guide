@@ -966,6 +966,23 @@ class DeckFitnessPolicy:
             self._pools[key] = pool
         return self._pools[key]
 
+    def score_with_lookahead(self, request: DecisionRequest, context: DeckContext, cards: Sequence):
+        """Keep engine gaps scoped to this baseline or candidate, including reward trials."""
+        cache = {}
+        gaps = {}
+
+        def score(trial):
+            key = tuple(sorted(map(id, trial)))
+            if key not in cache:
+                result, engine_gaps = context.score(trial)
+                cache[key] = result.raw
+                gaps.update(dict.fromkeys(engine_gaps))
+            return cache[key]
+
+        current = score(cards)
+        ahead, _ = self._lookahead(request, {"deck": list(cards)}, score, context.needs, context.params)
+        return ahead.get("deck", current), tuple(gaps)
+
     def _lookahead(
         self,
         request: DecisionRequest,

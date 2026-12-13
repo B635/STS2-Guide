@@ -31,6 +31,7 @@ from realtime.post_run_review import (
 from realtime.public_beta import build_public_beta_controller
 from review import html_report
 from review.engine import Engine
+from review.run_review import review_file
 from storage.release_database import build_release_database
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,9 +41,9 @@ DEV_RUN_SHOP = ROOT / "coach" / "eval" / "runs" / "dev" / "1773034032.run"
 DEV_RUN_SHOP_DISAGREEMENTS = (
     ("1", "F14-card"),
     ("1", "F08-card"),
+    ("1", "F12-card"),
     ("1", "F06-card"),
     ("2", "F02-card"),
-    ("2", "F12-card"),
     ("2", "F32-rest"),
 )
 DISAGREEMENT_CARD = re.compile(
@@ -187,6 +188,45 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         )
         self.assertIsNotNone(f05_match)
         self.assertIn("耸肩无视（共购：耸肩无视、删牌）", f05_match.group(0))
+        self.assertIn("证据 B（估算参考）", f05_match.group(0))
+        self.assertIn("基础稀有度估算", f05_match.group(0))
+
+        # Evidence grade A / B / C overview, badges, and counts.
+        reviewed = review_file(self.engine, DEV_RUN_SHOP)
+        ec = reviewed.summary()["evidence_counts"]
+        self.assertIn('id="evidence-overview"', doc)
+        self.assertIn("证据 A", doc)
+        self.assertIn("证据 B（估算参考）", doc)
+        self.assertIn("证据 C（不评价）", doc)
+        self.assertIn(f"证据 A/B/C: {ec['A']}/{ec['B']}/{ec['C']}", doc)
+        self.assertIn("<th>证据等级</th>", doc)
+        self.assertIn('data-evidence="A"', doc)
+        self.assertIn('data-evidence="B"', doc)
+
+    def test_shop_disagreement_stays_in_tier2_with_prominent_grade_b_estimated_price_warning(self):
+        reviewed = review_file(self.engine, DEV_RUN_SHOP)
+        shop_rec = reviewed.decision("F05-shop").record
+        # Simulate a high-gap shop buy-vs-leave disagreement; Grade B must cap it at Tier-2.
+        shop_rec["chosen"] = "leave"
+        shop_rec["bought"] = []
+        shop_rec["buy_or_leave_agree"] = False
+        shop_rec["tier"] = 2
+        shop_rec["gap"] = 6.4
+        shop_rec["not_strict_because"] = ["shop_price_estimated"]
+        shop_rec["evidence_grade"] = "B"
+        shop_rec["evidence_reason"] = "商店价格按基础稀有度估算（不含打折/会员卡等），仅供参考"
+
+        doc = html_report.render_review_html(reviewed)
+        self.assertNotIn('<article class="decision-card card-tier1" id="decision-F05-shop"', doc)
+        self.assertIn(
+            '<article class="decision-card card-tier2" id="decision-F05-shop" data-tier="2" data-kind="shop" data-evidence="B">',
+            doc,
+        )
+        self.assertIn("evidence-callout-shop", doc)
+        self.assertIn("商店价格为估算基础价", doc)
+        self.assertIn("不直接定性为玩家失误", doc)
+        self.assertEqual(doc.count('<svg class="dim-svg"'), 6)
+        self.assertEqual(re.findall(r"https?://", doc), [])
 
     def test_dev_single_card_reward_and_zero_tier1_run_handles_edge_cases(self):
         before_hash = _sha256_bytes(DEV_RUN_ONE_CARD)
@@ -206,6 +246,8 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         self.assertEqual(doc.count('<svg class="dim-svg"'), 6)
         self.assertIn("未计分效果诚实披露", doc)
         self.assertIn("Boss 不在当前数据目录中", doc)
+        self.assertIn("证据 C（不评价）", doc)
+        self.assertIn('data-evidence="C"', doc)
 
     def test_unscored_shop_purchase_is_not_misreported_as_engine_top(self):
         before_hash = _sha256_bytes(UNSCORED_SHOP_RUN)

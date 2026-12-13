@@ -14,6 +14,15 @@ each decision:
 Gaps compare the decks' own scores: the hand-set lifts that are policy
 leanings rather than deck value (skip's pick margin, the campfire HP rule)
 are taken out first. Shop visits are compared as buy or leave only.
+
+Every decision (and every skipped one) also carries an evidence grade:
+
+- ``A``: the situation is replayed exactly and fully scored; only A may be tier 1;
+- ``B`` (reference only, at most tier 2): every shop (``.run`` prices are
+  rarity base prices, not the real discounted price), a data gap or static
+  fallback on the engine's pick or the player's choice, or low confidence;
+- ``C`` (not judged): unscorable, unjudged, no engine pick, or the player's
+  choice not scored.
 """
 
 from __future__ import annotations
@@ -34,6 +43,18 @@ STRICT_GAP = 2.0
 POLICY_LEANINGS = frozenset({"deck_fitness:pick_margin", "campfire_rest_rule"})
 SHOP_CARD_SLOTS = 7
 EXTRA_REST_OPTION_RELICS = frozenset({"MEAT_CLEAVER", "PUMPKIN_CANDLE", "SHOVEL", "MINIATURE_TENT"})
+
+EVIDENCE_A_REASONS = {
+    "card_reward": "可准确还原选牌与当前牌组现场",
+    "rest": "可准确还原篝火选项与当前牌组现场",
+}
+EVIDENCE_B_SHOP_CLAUSE = "商店价格按基础稀有度估算（不含打折/会员卡等）"
+EVIDENCE_B_GAPS_CLAUSE = "含部分未建模机制缺口"
+EVIDENCE_B_FALLBACK_CLAUSE = "含静态回退估值"
+EVIDENCE_B_LOW_CLAUSE = "引擎置信度低"
+EVIDENCE_C = "缺少关键状态或未完成评分，不作失误评价"
+C_REASONS = frozenset({"choice_not_scored", "engine_no_pick", "choice_unknown"})
+C_STATUSES = frozenset({"uncertain", "insufficient_data"})
 
 
 class ReviewError(ValueError):
@@ -122,6 +143,71 @@ def _tier(options: List[dict], top: Optional[str], chosen: Optional[str], confid
     return (2 if reasons else 1), gap, reasons
 
 
+def _evidence(record: Mapping) -> tuple:
+    """(grade, reason) of one scored record; see the module docstring."""
+
+    top, chosen = record.get("engine_top"), record.get("chosen")
+    policy_status = str(record.get("policy_status") or "")
+    if (record.get("tier") is None or top is None or chosen is None
+            or policy_status in C_STATUSES
+            or C_REASONS & set(record.get("not_strict_because") or ())):
+        return "C", EVIDENCE_C
+    by_id = {o["id"]: o for o in record.get("options") or ()}
+    compared = []
+    seen_ids = set()
+    for cid in (top, chosen):
+        if cid not in seen_ids and cid in by_id:
+            seen_ids.add(cid)
+            compared.append(by_id[cid])
+    gaps = [g for o in compared for g in o.get("gaps") or ()]
+    has_unmodeled = any(not o.get("fully_scored", True) for o in compared)
+    has_fallback = ("static_fallback" in policy_status) or any("static_fallback" in g for g in gaps)
+    has_non_fallback_gap = any("static_fallback" not in g for g in gaps) or (has_unmodeled and not has_fallback)
+    clauses = []
+    if record.get("kind") == "shop":
+        clauses.append(EVIDENCE_B_SHOP_CLAUSE)
+    if has_fallback:
+        clauses.append(EVIDENCE_B_FALLBACK_CLAUSE)
+    if has_non_fallback_gap:
+        clauses.append(EVIDENCE_B_GAPS_CLAUSE)
+    if record.get("confidence") == "low":
+        clauses.append(EVIDENCE_B_LOW_CLAUSE)
+    if clauses:
+        return "B", "；".join(clauses) + "，仅供参考"
+    return "A", EVIDENCE_A_REASONS.get(record.get("kind"), "可准确还原决策现场")
+
+
+def _grade(record: dict) -> None:
+    """Attach the evidence grade; only A may be tier 1, B caps at tier 2, C is never tier 1."""
+
+    grade, reason = _evidence(record)
+    record.update(evidence_grade=grade, evidence_reason=reason)
+    reasons = list(record.get("not_strict_because") or ())
+    if grade == "C":
+        if record.get("tier") == 1:
+            record["tier"] = None
+            record["gap"] = None
+            if not reasons:
+                reasons.append("evidence_not_a")
+        record["not_strict_because"] = reasons
+        return
+    if grade == "B":
+        if record.get("tier") == 1:
+            record["tier"] = 2
+            tag = "shop_price_estimated" if record.get("kind") == "shop" else "evidence_not_a"
+            if tag not in reasons:
+                reasons.append(tag)
+        elif record.get("tier") == 2 and record.get("kind") == "shop":
+            if "shop_price_estimated" not in reasons:
+                reasons.insert(0, "shop_price_estimated")
+        record["not_strict_because"] = reasons
+
+
+def _skipped(ident: str, kind: str, floor: int, reason: str) -> dict:
+    return {"id": ident, "kind": kind, "floor": floor, "reason": reason,
+            "evidence_grade": "C", "evidence_reason": EVIDENCE_C}
+
+
 class RunReview:
     """One run, scored. Holds the views so the tools can look deeper."""
 
@@ -174,7 +260,7 @@ class RunReview:
                 self.offered += [(floor, e["card"]) for e in row["offers"]["cards"]]
             reason = unscorable_reason(view, self.engine.known_cards, self.engine.known_encounters)
             if reason is not None:
-                self.skipped.append({"id": ident, "kind": kind, "floor": floor, "reason": reason})
+                self.skipped.append(_skipped(ident, kind, floor, reason))
                 continue
             act = int(view["state"]["act"])
             decision = Decision(ident, kind, floor, act, view)
@@ -215,6 +301,12 @@ class RunReview:
         unjudged_reason: Optional[str] = None,
     ) -> None:
         record["chosen"] = chosen
+        self._judge(record, chosen, agree_override, unjudged_reason)
+        _grade(record)
+
+    @staticmethod
+    def _judge(record: dict, chosen: Optional[str], agree_override: Optional[bool],
+               unjudged_reason: Optional[str]) -> None:
         if unjudged_reason is not None:
             record.update(tier=None, gap=None, not_strict_because=[unjudged_reason])
             return
@@ -244,8 +336,8 @@ class RunReview:
     def _score_rest(self, decision: Decision, row: Mapping) -> bool:
         chosen = "rest:" + str(row.get("chosen"))
         if chosen not in ("rest:HEAL", "rest:SMITH"):
-            self.skipped.append({"id": decision.id, "kind": "rest", "floor": decision.floor,
-                                 "reason": f"rest_option_not_modeled:{row.get('chosen')}"})
+            self.skipped.append(_skipped(decision.id, "rest", decision.floor,
+                                         f"rest_option_not_modeled:{row.get('chosen')}"))
             return False
         request = rest_request(dict(row), self.engine.upgradable)
         rec = self.engine.campfire.recommend(request)
@@ -355,6 +447,11 @@ class RunReview:
                           "rate": round(agree / len(judged), 3) if judged else None},
             "tier1": [r["id"] for r in flags],
             "tier2": [r["id"] for r in records if r["tier"] == 2],
+            "evidence_counts": {
+                "A": sum(r["evidence_grade"] == "A" for r in records),
+                "B": sum(r["evidence_grade"] == "B" for r in records),
+                "C": sum(r["evidence_grade"] == "C" for r in records) + len(self.skipped),
+            },
             "warnings": self.warnings,
         }
 

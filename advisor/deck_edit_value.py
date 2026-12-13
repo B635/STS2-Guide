@@ -14,7 +14,7 @@ from advisor.character_mechanics import (
 from advisor.choice_effects import AssessmentDraft, ChoiceEffect, factor
 from advisor.contextual_scoring import card_energy_cost
 from advisor.decision_core import DecisionRequest, WorldState
-from advisor.deck_fitness import DeckFitnessPolicy
+from advisor.deck_fitness import DeckContext, DeckFitnessPolicy
 from advisor.deck_mechanics import enchant
 from storage.relational import RelationalRepository
 
@@ -26,6 +26,7 @@ class DeckEditOpportunity:
     value: float | None
     data_gaps: tuple[str, ...] = ()
     contextual: bool = False
+    partial_target: bool = False
 
 
 def _number(value: Any) -> float | None:
@@ -92,22 +93,22 @@ def _upgrade_value(card: Mapping[str, Any]) -> float | None:
     return round(max(0.0, min(18.0, value)), 4)
 
 
-class DeckUpgradeValuer:
-    """Compare single-card upgrades against one baseline per decision."""
+class _DeckEditValuer:
+    """Cache positions, context and per-target values for one decision."""
 
-    def __init__(self, request: DecisionRequest, policy: DeckFitnessPolicy):
+    def __init__(
+        self, request: DecisionRequest, policy: DeckFitnessPolicy,
+        *, context_result: tuple[DeckContext | None, tuple[str, ...]] | None = None,
+    ):
         self.request = request
         self.policy = policy
+        if context_result is not None:
+            self._context_result = context_result
         self._values: dict[tuple[str, int], DeckEditOpportunity] = {}
 
     @cached_property
     def _context_result(self):
         return self.policy.deck_context(self.request)
-
-    @cached_property
-    def _baseline(self):
-        context, _ = self._context_result
-        return context.score(context.deck)
 
     @cached_property
     def _positions(self):
@@ -123,6 +124,17 @@ class DeckUpgradeValuer:
         if key not in self._values:
             self._values[key] = self._evaluate(card_id, upgrades)
         return self._values[key]
+
+
+class DeckUpgradeValuer(_DeckEditValuer):
+    @cached_property
+    def _baseline(self):
+        context, _ = self._context_result
+        return context.score(context.deck)
+
+    @cached_property
+    def removals(self):
+        return DeckRemovalValuer(self.request, self.policy, context_result=self._context_result)
 
     def _evaluate(self, card_id: str, upgrades: int) -> DeckEditOpportunity:
         if upgrades != 0:
@@ -244,11 +256,10 @@ def _removal_value(
 ) -> float:
     type_key = str(card.get("type_key") or "").strip().lower()
     rarity = str(card.get("rarity_key") or "").strip().lower()
-    card_id = str(card.get("id") or "")
     value = 0.0
     if type_key in {"curse", "status"} or rarity in {"curse", "status"}:
         value += 18.0
-    if card_id.startswith(("STRIKE_", "DEFEND_")):
+    if rarity == "basic" and {"Strike", "Defend"}.intersection(card.get("tags") or ()):
         value += 6.0
     if count >= 3:
         value += min(5.0, float(count - 2) * 1.5)
@@ -271,44 +282,93 @@ def _removal_value(
     return round(max(-12.0, min(22.0, value)), 4)
 
 
-def best_remove_opportunity(
-    world: WorldState,
-    repository: RelationalRepository,
-    target_facts=None,
-) -> DeckEditOpportunity:
-    targets, gaps = verified_targets(world, "remove", target_facts)
-    if gaps:
-        return DeckEditOpportunity("remove", None, None, gaps)
-    rows, gaps = _resolved_deck(world, repository)
-    if gaps:
-        return DeckEditOpportunity("remove", None, None, gaps)
-    mechanic_context = build_mechanic_context(
-        world.character,
-        rows,
-    )
-    best_id = None
-    best_value = -100.0
-    for target in targets:
-        row = next(row for row in rows if row["entry"].card == target["card"]
-                   and row["entry"].upgrades == target["upgrades"])
-        card, entry = row["card"], row["entry"]
-        value = _removal_value(
-            world=world,
-            card=card,
-            count=entry.count,
-            mechanic_context=mechanic_context,
-        )
-        if value > best_value:
-            best_id = entry.card
-            best_value = value
-    if best_id is None:
+class DeckRemovalValuer(_DeckEditValuer):
+    """Compare removals with identical reward scenarios across parent and child."""
+
+    @cached_property
+    def _fallback(self):
+        rows, gaps = _resolved_deck(self.request.world, self.policy.repository)
+        return (None, gaps) if gaps else (build_mechanic_context(self.request.world.character, rows), ())
+
+    def _score(self, cards):
+        context, _ = self._context_result
+        # Parent and child decision IDs differ even for the same world.
+        request = replace(self.request, decision_id=f"remove:{self.request.world.run_id}")
+        return self.policy.score_with_lookahead(request, context, cards)
+
+    @cached_property
+    def _baseline(self):
+        context, _ = self._context_result
+        return self._score(context.deck)
+
+    def _evaluate(self, card_id: str, upgrades: int) -> DeckEditOpportunity:
+        positions = self._positions.get((card_id, upgrades))
+        if not positions:
+            return DeckEditOpportunity("remove", None, None, ("deck_edit:remove_target_not_in_deck",))
+        index, entry = positions[0]
+        if any(replace(other, count=entry.count) != entry for _, other in positions[1:]):
+            return DeckEditOpportunity("remove", card_id, None, ("deck_edit:remove_target_instance_ambiguous",))
+        context, context_gaps = self._context_result
+        if context is None:
+            mechanics, gaps = self._fallback
+            gaps = ("deck_edit:removal_static_fallback", *context_gaps, *gaps)
+            if mechanics is None:
+                return DeckEditOpportunity("remove", None, None, gaps)
+            value = _removal_value(
+                world=self.request.world, card=self.policy.repository.find_card(card_id),
+                count=sum(e.count for _, e in positions), mechanic_context=mechanics,
+            )
+            return DeckEditOpportunity("remove", card_id, value, gaps)
+
+        profile = context.deck[index]
+        if profile is None:
+            return DeckEditOpportunity("remove", None, None, (f"unknown_card:{card_id}",))
+        baseline, base_gaps = self._baseline
+        remaining = [*context.deck[:index], *context.deck[index + 1:]]
+        after, after_gaps = self._score(remaining)
+        gaps = [*context_gaps, *context.gaps, *base_gaps, *after_gaps]
+        # Proportional energy allocation assumes expensive cards are played
+        # even on defense turns. The player can already decline that spend.
+        # Leave the draw slot occupied and credit only the incremental gain
+        # over the better of playing and holding the expensive card.
+        if profile.cost and profile.cost > 1 and not profile.x_cost:
+            unplayed = list(context.deck)
+            unplayed[index] = replace(profile, cost=None)
+            held, held_gaps = self._score(unplayed)
+            baseline = max(baseline, held)
+            gaps.extend(held_gaps)
+        keep_block = any(m.get("modifier") == "keep_block" for power in profile.powers for m in power.mechanics)
+        if keep_block:
+            # Surplus of mean block misses turns with above-average block
+            # or no incoming attack. Do not price that missing option as zero.
+            gaps.append(f"deck_edit:keep_block_turn_variance:{card_id}")
+        partial = card_id in context.partial_cards or bool(entry.affliction)
+        if partial:
+            gaps.append(f"deck_edit:partial_removal:{card_id}")
         return DeckEditOpportunity(
-            "remove",
-            None,
-            None,
-            ("deck_edit:no_remove_target",),
+            "remove", card_id, after - baseline, tuple(dict.fromkeys(gaps)),
+            contextual=True, partial_target=keep_block or partial,
         )
-    return DeckEditOpportunity("remove", best_id, best_value)
+
+    def choices(self, keys):
+        values = {key: self.value(*key) for key in dict.fromkeys(keys)}
+        # Keep incompletely modeled targets out of competition whenever a
+        # fully modeled alternative exists. Still disclose their limitations.
+        if any(not v.partial_target and v.value is not None for v in values.values()):
+            for key, value in values.items():
+                if value.partial_target:
+                    values[key] = replace(value, value=None)
+        return values
+
+    def best(self, targets):
+        values = self.choices((t["card"], t["upgrades"]) for t in targets)
+        gaps = tuple(dict.fromkeys(g for v in values.values() for g in v.data_gaps))
+        scored = [key for key, v in values.items() if v.value is not None]
+        if not scored or any(v.target_id is None for v in values.values()):
+            return DeckEditOpportunity("remove", None, None, gaps)
+        # Match the child's displayed precision, saturation and tie break.
+        best = min(scored, key=lambda k: (-max(-50, min(50, round(values[k].value, 4))), k))
+        return replace(values[best], data_gaps=gaps)
 
 
 def score_deck_effect(
@@ -334,15 +394,23 @@ def score_deck_effect(
             if effect.target_mode == "choose"
             else _specific_upgrade(effect, draft.candidate.payload.get("upgrades", 0), upgrades)
         )
-        _apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
+        apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
     elif effect.kind == "remove_card":
-        opportunity = (
-            best_remove_opportunity(world, repository, draft.candidate.payload.get("deck_edit_targets"))
-            if effect.target_mode == "choose"
-            else _specific_removal(effect, world, repository,
-                                   upgrades=draft.candidate.payload.get("upgrades"))
-        )
-        _apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
+        if effect.target_mode == "choose":
+            targets, gaps = verified_targets(world, "remove", draft.candidate.payload.get("deck_edit_targets"))
+            opportunity = DeckEditOpportunity("remove", None, None, gaps) if gaps else upgrades.removals.best(targets)
+        elif not effect.entity_id:
+            opportunity = DeckEditOpportunity("remove", None, None, ("deck_edit:remove_target_missing",))
+        else:
+            level = draft.candidate.payload.get("upgrades")
+            if level is None:
+                levels = {entry.upgrades for entry in world.deck if entry.card == effect.entity_id}
+                if len(levels) != 1:
+                    draft.gap("deck_edit:remove_target_instance_ambiguous" if levels else "deck_edit:remove_target_not_in_deck")
+                    return
+                level = levels.pop()
+            opportunity = upgrades.removals.value(effect.entity_id, level)
+        apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
     elif effect.kind == "add_card":
         if not effect.entity_id:
             draft.gap("deck_edit:add_card_target_missing")
@@ -382,56 +450,13 @@ def _specific_upgrade(
     return valuer.value(effect.entity_id, upgrades)
 
 
-def _specific_removal(
-    effect: ChoiceEffect,
-    world: WorldState,
-    repository: RelationalRepository,
-    *,
-    upgrades: int | None = None,
-) -> DeckEditOpportunity:
-    if not effect.entity_id:
-        return DeckEditOpportunity(
-            "remove",
-            None,
-            None,
-            ("deck_edit:remove_target_missing",),
-        )
-    rows, gaps = _resolved_deck(world, repository)
-    if gaps:
-        return DeckEditOpportunity("remove", None, None, gaps)
-    row = next(
-        (
-            item
-            for item in rows
-            if item["entry"].card == effect.entity_id
-            and (upgrades is None or item["entry"].upgrades == upgrades)
-        ),
-        None,
-    )
-    if row is None or row["card"] is None:
-        return DeckEditOpportunity(
-            "remove",
-            None,
-            None,
-            ("deck_edit:remove_target_not_in_deck",),
-        )
-    context = build_mechanic_context(world.character, rows)
-    value = _removal_value(
-        world=world,
-        card=row["card"],
-        count=row["entry"].count,
-        mechanic_context=context,
-    )
-    return DeckEditOpportunity("remove", effect.entity_id, value)
-
-
 def _unvalued_upgrades(gaps: tuple[str, ...]) -> int:
     """Cards left out of a lower-bound upgrade value (0: none)."""
     prefix = "deck_edit:upgrade_delta_partial:"
     return sum(int(g[len(prefix):]) for g in gaps if g.startswith(prefix))
 
 
-def _apply_opportunity(
+def apply_opportunity(
     draft: AssessmentDraft,
     opportunity: DeckEditOpportunity,
     policy: DeckFitnessPolicy,
@@ -466,9 +491,14 @@ def _apply_opportunity(
                 "部分信息尚未计入评分，分数只反映已计入的部分。", "data_completeness",
             )
     else:
-        draft.add(
-            "deck_remove_opportunity",
-            opportunity.value,
+        draft.factors.append(factor(
+            "deck_remove_opportunity", opportunity.value,
             f"当前最佳移除目标为 {name}。" if choose else f"计入移除 {name} 的收益。",
             "deck_burden",
-        )
+        ))
+        if opportunity.data_gaps:
+            draft.factors.append(factor(
+                "unmodeled_mechanic", 0.0,
+                "部分机制未计入删牌估值。" if opportunity.contextual else "缺少局面信息，仅按静态牌组估算删牌收益。",
+                "data_completeness",
+            ))

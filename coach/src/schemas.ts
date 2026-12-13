@@ -3,6 +3,16 @@
 
 import { z } from "zod";
 
+export const EvidenceGrade = z.enum(["A", "B", "C"]);
+export type EvidenceGrade = z.infer<typeof EvidenceGrade>;
+
+export const EvidenceCounts = z.object({
+  A: z.number(),
+  B: z.number(),
+  C: z.number(),
+});
+export type EvidenceCounts = z.infer<typeof EvidenceCounts>;
+
 export const RunSummary = z.object({
   run_id: z.string(),
   character: z.string(),
@@ -18,6 +28,7 @@ export const RunSummary = z.object({
   agreement: z.object({ agree: z.number(), judged: z.number(), rate: z.number().nullable() }),
   tier1: z.array(z.string()),
   tier2: z.array(z.string()),
+  evidence_counts: EvidenceCounts.optional(),
   warnings: z.array(z.string()),
 });
 export type RunSummary = z.infer<typeof RunSummary>;
@@ -35,12 +46,23 @@ export const DecisionRow = z.object({
   tier: z.number().nullable(),
   gap: z.number().nullable(),
   not_strict_because: z.array(z.string()),
+  evidence_grade: EvidenceGrade.optional(),
+  evidence_reason: z.string().optional(),
 });
 export type DecisionRow = z.infer<typeof DecisionRow>;
 
 export const DecisionList = z.object({
   decisions: z.array(DecisionRow),
-  skipped: z.array(z.object({ id: z.string(), kind: z.string(), floor: z.number(), reason: z.string() })),
+  skipped: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      floor: z.number(),
+      reason: z.string(),
+      evidence_grade: EvidenceGrade.optional(),
+      evidence_reason: z.string().optional(),
+    }),
+  ),
 });
 export type DecisionList = z.infer<typeof DecisionList>;
 
@@ -75,6 +97,8 @@ export const DecisionDetail = z.object({
   tier: z.number().nullable(),
   gap: z.number().nullable(),
   pick_margin: z.number(),
+  evidence_grade: EvidenceGrade.optional(),
+  evidence_reason: z.string().optional(),
   options: z.array(OptionDetail),
 });
 export type DecisionDetail = z.infer<typeof DecisionDetail>;
