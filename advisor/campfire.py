@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import deque
+from collections import Counter, deque
 from dataclasses import replace
 from functools import partial
 from typing import Any, Mapping
@@ -34,6 +34,8 @@ REST_RULE_KEY = "campfire_rest_rule_v1"
 _REST_RULE_VERSION = "campfire-rest-rule-v1"
 _REST_RULE_FIELDS = ("heal_below_hp_ratio", "rule_margin")
 
+_CLONE_SOURCE = "game_api:rest_clone_option"
+_RESTORE_SOURCE = "game_api:rest_wuppy_restore"
 _NEUTRAL_HP_TARGET = 0.60
 _HP_POINTS_AT_TARGET = 0.14
 _MIN_HP_RATIO = 0.20
@@ -82,6 +84,8 @@ def _rest_shape(bundle: EffectBundle) -> str | None:
     if len(bundle.effects) != 1:
         return None
     effect = bundle.effects[0]
+    if effect.source_code == _RESTORE_SOURCE:
+        return None
     if effect.kind == "hp_delta" and (
         (effect.amount is not None and effect.amount >= 0)
         or (effect.min_amount is not None and effect.min_amount >= 0)
@@ -223,7 +227,8 @@ class CampfirePolicy:
                 mode,
             )
             if shape is not None:
-                shapes[shape].append(draft)
+                if shape in shapes:
+                    shapes[shape].append(draft)
                 if draft.score is not None and draft.score <= draft.base_score:
                     ineffective_ids.add(candidate.candidate_id)
         self._explain_comparison(shapes["heal"], shapes["smith"])
@@ -235,6 +240,45 @@ class CampfirePolicy:
         if result.recommended_candidate_id in ineffective_ids:
             return replace(result, recommended_candidate_id=None, status="uncertain", confidence="low")
         return result
+
+    def _score_clone(self, draft: AssessmentDraft, bundle: EffectBundle, request: DecisionRequest) -> None:
+        if not bundle.is_fully_exact or any(
+            e.source_code != _CLONE_SOURCE or e.kind != "add_card" or e.entity_type != "cards"
+            or e.target_mode != "specific" or not e.entity_id or e.amount is not None
+            for e in bundle.effects
+        ):
+            draft.gap("campfire:invalid_clone")
+            return
+        context, gaps = self.fitness_policy.deck_context(request)
+        if context is None:
+            for gap in gaps or ("campfire:clone_context_missing",):
+                draft.gap(gap)
+            return
+        # v9 effects identify models only. Match the entire enchanted multiset
+        # before copying profiles, preserving upgrades even for duplicate IDs.
+        copies = []
+        offset = 0
+        for entry in request.world.deck:
+            if entry.enchantment:
+                fact = self.repository.find_assembly_fact("enchantments", entry.enchantment.upper())
+                if fact and any((m.get("effect") or {}).get("option") == "CLONE" for m in fact.get("mechanics", ())):
+                    copies.extend(context.deck[offset:offset + entry.count])
+            offset += entry.count
+        if (None in copies or Counter(c.card_id for c in copies) != Counter(e.entity_id for e in bundle.effects)):
+            draft.gap("campfire:clone_snapshot_mismatch")
+            return
+        score = self.fitness_policy.score_with_lookahead
+        before, base_gaps = score(request, context, context.deck)
+        after, clone_gaps = score(request, context, [*context.deck, *copies])
+        for gap in (*context.gaps, *base_gaps, *clone_gaps):
+            draft.gap(gap, blocking=False)
+        names = []
+        for card in copies:
+            name = self.fitness_policy._card_name(card.card_id)
+            names.append(name if re.search(r"[\u3400-\u9fff]", name) else "一张牌（中文名缺失）")
+        delta = after - before
+        draft.add("campfire_clone", delta,
+                  f"复制{'、'.join(names)}，整副牌的适合度变化 {delta:+.2f} 分。", "long_term_growth")
 
     def _score_effect_action(
         self,
@@ -249,6 +293,24 @@ class CampfirePolicy:
         except ValueError as exc:
             draft.gap(f"campfire:effects_invalid:{_gap_token(exc)}")
             return None
+        sources = {effect.source_code for effect in bundle.effects}
+        if _CLONE_SOURCE in sources:
+            self._score_clone(draft, bundle, upgrades.request)
+            return "clone"
+        if _RESTORE_SOURCE in sources:
+            effect = bundle.effects[0]
+            if (len(bundle.effects) != 1 or effect.kind != "hp_delta" or not bundle.is_fully_exact
+                    or effect.target_mode != "none" or effect.amount is None or effect.amount < 0):
+                draft.gap("campfire:invalid_restore")
+                return None
+            target, note = _route_healing_target(upgrades.request.world)
+            # Only attacks can be intercepted. Never apply the player's low-HP multiplier.
+            pressure = target / _NEUTRAL_HP_TARGET
+            points = effect.amount * _HP_POINTS_AT_TARGET * 0.55 * pressure
+            draft.add("campfire_restore", points * _REST_WEIGHT.get(mode, 1.0),
+                      f"瓦皮恢复 {effect.amount:g} 点生命，可替你承受攻击，无法抵挡其他失血。{note}。",
+                      "survival")
+            return "restore"
         shape = _rest_shape(bundle)
         if shape is not None and not budget.health.known:
             draft.gap("campfire_rule:hp_missing")

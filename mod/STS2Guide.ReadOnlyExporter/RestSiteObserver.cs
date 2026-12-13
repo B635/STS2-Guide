@@ -127,7 +127,16 @@ internal static class RestSiteObserver
             Payload = new CandidatePayload
             {
                 ActionId = optionId,
-                Effects = [ReadEffect(option, player)],
+                Effects = option switch
+                {
+                    CloneRestSiteOption => RestSiteEffects.Copies(player.Deck.Cards
+                        .Where(card => card.Enchantment is MegaCrit.Sts2.Core.Models.Enchantments.Clone)
+                        .Select(card => card.GetType())),
+                    RestoreRestSiteOption => RestSiteEffects.Restore(player.Relics
+                        .OfType<MegaCrit.Sts2.Core.Models.Relics.Wuppy>()
+                        .Select(pet => (pet.MaxHp, pet.CurrentHp))),
+                    _ => [ReadEffect(option, player)],
+                },
                 // 0.113.1 Smith.OnSelect uses CardSelectorPrefs(UpgradeSelectionPrompt, 1).
                 DeckEditTargets = option is SmithRestSiteOption
                     ? DeckEditTargetReader.Read(player, "upgrade") : null,

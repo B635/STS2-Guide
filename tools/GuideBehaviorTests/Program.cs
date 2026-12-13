@@ -17,6 +17,19 @@ AssemblyLoadContext.Default.Resolving += (context, name) =>
     return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
 };
 var game = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(directory, "sts2.dll"));
+var cloneType = game.GetType("MegaCrit.Sts2.Core.Models.Cards.ExpectAFight", true)!;
+var copies = RestSiteEffects.Copies([cloneType, cloneType]);
+if (copies.Count != 2 || copies.Any(e => e is not { Kind: "add_card", EntityType: "cards",
+    EntityId: "EXPECT_A_FIGHT", TargetMode: "specific", Certainty: "exact", SourceCode: "game_api:rest_clone_option" })
+    || RestSiteEffects.Copies([cloneType, typeof(object)]).Single().Certainty != "unknown"
+    || RestSiteEffects.Copies(Enumerable.Repeat(cloneType, 51)).Single().Certainty != "unknown"
+    || RestSiteEffects.Copies([]).Single().Certainty != "unknown")
+    throw new Exception("Clone snapshot invalid");
+if (RestSiteEffects.Restore([(60, 20), (60, 65), (60, 55)]).Single() is not
+    { Kind: "hp_delta", Amount: 45, TargetMode: "none", Certainty: "exact", SourceCode: "game_api:rest_wuppy_restore" }
+    || RestSiteEffects.Restore([]).Single().Certainty != "unknown"
+    || RestSiteEffects.Restore([(60, 60)]).Single().Certainty != "unknown")
+    throw new Exception("Restore snapshot invalid");
 DeckEditTargetTests.Run(game);
 VerifiedEventEffectTests.Run(game);
 var cases = new Dictionary<string, string>

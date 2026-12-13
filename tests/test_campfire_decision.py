@@ -170,6 +170,55 @@ class CampfirePolicyTests(unittest.TestCase):
                 self.assertGreater(self._rest_lead(result), 5)
                 self.assertIn(threat, self._messages(result, "rest"))
 
+    def test_clone_copies_full_upgraded_snapshot_and_can_dilute(self):
+        for card, positive in (("SHRUG_IT_OFF", True), ("STRIKE_IRONCLAD", False)):
+            with self.subTest(card=card):
+                deck = [{"card": "STRIKE_IRONCLAD", "count": 5}, {"card": "DEFEND_IRONCLAD", "count": 4},
+                        {"card": card, "count": 1, "upgrades": 1, "enchantment": "CLONE"}]
+                effect = {"kind": "add_card", "entity_type": "cards", "entity_id": card,
+                          "target_mode": "specific", "source_code": "game_api:rest_clone_option"}
+                world = _world(hp=80, deck=deck, route=_route("ELITE"))
+                result = self.contextual_policy.recommend(_request([
+                    _candidate("clone", "CLONE", [effect]), _candidate("rest", "rest", _heal(24)),
+                    _candidate("smith", "smith"),
+                ], world=world))
+                row = next(c for c in result.candidates if c.candidate_id == "clone")
+                self.assertEqual(result.recommended_candidate_id == "clone", positive)
+                self.assertGreater((row.score - 50) * (1 if positive else -1), 0)
+                self.assertTrue(row.data_gaps)
+                self.assertNotIn(card, row.factors[0]["message"])
+                deck[-1]["count"] = 2
+                world = _world(hp=80, deck=deck, route=_route("ELITE"))
+                for count in (1, 2):
+                    req = _request([_candidate("clone", "CLONE", [effect] * count)], world=world)
+                    clone = self.contextual_policy.recommend(req).candidates[0]
+                    if count == 1:
+                        self.assertIsNone(clone.score)
+                    else:
+                        policy = self.contextual_policy.fitness_policy
+                        ctx, _ = policy.deck_context(req)
+                        score = policy.score_with_lookahead
+                        delta = score(req, ctx, [*ctx.deck, *ctx.deck[-2:]])[0] - score(req, ctx, ctx.deck)[0]
+                        self.assertAlmostEqual(clone.score, 50 + delta, places=4)
+
+    def test_restore_is_discounted_pet_health_and_preserves_rest_comparison(self):
+        def scores(hp, missing, route):
+            result = self.contextual_policy.recommend(_request([
+                _candidate("pet", "RESTORE", [{"kind": "hp_delta", "amount": missing,
+                                                "source_code": "game_api:rest_wuppy_restore"}]),
+                _candidate("rest", "rest", _heal(20)), _candidate("smith", "smith"),
+            ], world=_world(hp=hp, route=route)))
+            self.assertIsNotNone(result.recommended_candidate_id)
+            return {row.candidate_id: row.score for row in result.candidates}
+        elite = _route("ELITE")
+        self.assertEqual(scores(80, 0, elite)["pet"], 50)
+        healthy = scores(80, 20, elite)
+        self.assertGreater(healthy["pet"], healthy["rest"])
+        self.assertGreater(healthy["pet"], scores(80, 20, _route("MONSTER", "CAMPFIRE"))["pet"])
+        critical = scores(10, 20, elite)
+        self.assertGreater(critical["rest"], critical["pet"])
+        self.assertGreater(critical["rest"], critical["smith"])
+
     def test_full_hp_prefers_known_upgrade_over_wasted_heal(self):
         result = self.policy.recommend(_request(
             [

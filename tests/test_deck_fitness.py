@@ -2558,6 +2558,60 @@ class Wave2GenericPrimitivesTests(unittest.TestCase):
     def without(card_obj, kind):
         return replace(card_obj, effects=tuple(e for e in card_obj.effects if e["kind"] != kind))
 
+    def test_retain_hand_needs_unused_cards_and_real_block(self):
+        plans, gaps = self.profile("WELL_LAID_PLANS")
+        self.assertFalse(gaps)
+        blank = replace(plans, powers=())
+        self.assertEqual(self.fight([plans])["defense"], 0)
+        cards = [self.profile("DEFEND_SILENT")[0]] * 6
+        before, after = (self.fight(cards + [p]) for p in (blank, plans))
+        for axis in ("cycle", "defense", "energy"):
+            self.assertGreater(after[axis], before[axis])
+
+    def test_all_targets_only_convert_matching_single_damage(self):
+        for power, target in (("SEEKING_EDGE", "SOVEREIGN_BLADE"), ("FAN_OF_KNIVES", "SHIV")):
+            source, gaps = self.profile(power)
+            self.assertFalse(gaps)
+            # Isolate targeting from generated cards and forge on the source.
+            source = replace(source, generates=(), effects=())
+            strike = self.profile("STRIKE_REGENT")[0]
+            attack = self.profile(target)[0]
+            self.assertEqual(self.fight([source, strike], extra_enemies=1)["aoe"], 0)
+            before, after = (self.fight([p, attack], extra_enemies=1)
+                             for p in (replace(source, powers=()), source))
+            self.assertGreater(after["aoe"], before["aoe"])
+            self.assertAlmostEqual(after["frontload"], before["frontload"])
+
+    def test_first_free_plays_only_save_payable_cost_next_turn(self):
+        from advisor.deck_mechanics import power_use
+
+        power, gaps = power_use(self.repository, "VoidForm", 2)
+        self.assertFalse(gaps)
+        blank = replace(self.profile("ANGER")[0], powers=())
+        active = replace(blank, powers=(power,))
+        self.assertEqual(self.fight([active]), self.fight([blank]))
+        attacks = [self.profile("BASH")[0]] * 5
+        def compare(turns):
+            return [self.fight([p] + attacks, turns=turns)["energy"] for p in (blank, active)]
+        before, after = compare(1)
+        self.assertEqual(before, after)
+        before, after = compare(6)
+        self.assertGreater(after, before)
+        self.assertLessEqual(3 / before - 3 / after, 2 * 2)
+        stars = replace(attacks[0], star_cost=2, cost=0)
+        self.assertGreater(self.fight([active, stars])["frontload"], self.fight([blank, stars])["frontload"])
+
+    def test_empty_draw_pile_is_rare_and_benefits_from_draw_control(self):
+        finale, gaps = self.profile("GRAND_FINALE")
+        self.assertFalse(gaps)
+        defend = self.profile("DEFEND_SILENT")[0]
+        draw = self.profile("BACKFLIP")[0]
+        def damage(cards):
+            return self.fight([finale] + cards, extra_enemies=1)["aoe"]
+        self.assertTrue(0 < damage([defend] * 30) < 0.2)
+        self.assertLess(damage([defend] * 30), damage([defend] * 9))
+        self.assertLess(damage([defend] * 9), damage([draw] * 9))
+
     def test_choice_upgraded_resolves_true_grit_without_gaps(self):
         base, base_gaps = self.profile("TRUE_GRIT", 0)
         upgraded, up_gaps = self.profile("TRUE_GRIT", 1)

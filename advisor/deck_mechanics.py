@@ -101,7 +101,7 @@ EFFECT_CONDITIONS = frozenset({
     "card_exhausted_this_turn", "target_alive", "osty_alive",
     "target_impaled", "target_impaled_at_play_start", "has_arrow", "shot_succeeded",
     "melody_played_this_turn", "melodies_this_turn_at_least",
-    "target_intends_attack",
+    "target_intends_attack", "draw_pile_empty",
 })
 NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "aim_multiplier_upgrade", "times")
 # Effects that act on a set of cards and may restrict it with ``filter``
@@ -160,6 +160,8 @@ MODIFIER_FIELDS = {
     "damage": {"add", "multiply", "filter"} | SCHEDULE_KEYS,
     "block": {"multiply", "filter", "limit"},
     "energy_cost": {"add", "filter"},
+    "retain_hand": set(),
+    "card_target": {"filter", "target", "set"},
     "cards_per_turn_limit": {"max"},
     "no_draw_during_turn": set(),
     "keep_block": {"max"},
@@ -461,7 +463,7 @@ def effect_unsupported(effect: object) -> Optional[str]:
                 tags = value if isinstance(value, list) else [value]
                 if not tags or any(t not in MELODY_TAGS for t in tags):
                     return f"condition:{key}"
-            if key == "target_intends_attack" and not isinstance(value, bool):
+            if key in {"target_intends_attack", "draw_pile_empty"} and not isinstance(value, bool):
                 return f"condition:{key}"
     if kind == "damage" and (effect.get("target") or "single") not in DAMAGE_TARGETS:
         return f"effect_target:{effect.get('target')}"
@@ -676,10 +678,21 @@ def power_use(
             if as_draw is not None:
                 mechanic = {**mechanic, "effect": as_draw}
                 gaps.extend(f"power_mechanic_unsupported:{power_id}:{gap}" for gap in rider_gaps)
+        # Resolve only the reviewed first-k pattern. Other set-cost powers
+        # have different limits and must keep their original gaps.
+        if (mechanic.get("modifier") in {"energy_cost", "star_cost"}
+                and set(mechanic) == {"modifier", "set", "filter", "turns_from"}
+                and mechanic["set"] == 0 and mechanic["turns_from"] == "next own turn"
+                and mechanic["filter"] == {"first_n_cards_each_turn_per_stack": 1, "pile": ["Hand", "Play"]}):
+            mechanics.append({"modifier": "free_" + mechanic["modifier"], "uses": max(0.0, stacks)})
+            per_stack.append(True)
+            continue
         reason = unsupported_reason(mechanic)
         if reason:
             gaps.append(f"power_mechanic_unsupported:{power_id}:{reason}")
         else:
+            if mechanic.get("modifier") == "retain_hand":
+                mechanic = {**mechanic, "uses": max(0.0, stacks)}
             mechanics.append(mechanic)
             per_stack.append(
                 "amount_per_stack" in (source.get("effect") or {})
@@ -737,6 +750,11 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
             extra.discard("applies_to")  # the power's owner, the player
         if extra:
             return f"key:{sorted(extra)[0]}"
+        if name == "card_target":
+            flt = mechanic.get("filter") or {}
+            if (set(flt) != {"card"} or not flt["card"]
+                    or (mechanic.get("target"), mechanic.get("set")) not in {("all", None), (None, "all_enemies")}):
+                return "card_target"
         if name == "hp_loss_negate":
             flt = mechanic.get("filter")
             if flt is not None and (not isinstance(flt, Mapping) or set(flt) - {"source_card_not"}):
@@ -1684,6 +1702,7 @@ class _Engine:
                     self.virtual.append(profile)
         self.virtual.extend(upgraded)
         self.cards = [*self.known, *self.virtual]
+        self.power_cards = [card for card in self.cards if card.powers]
         # Copies share one profile: (profile, number of copies), for sums
         # that are linear in the copies.
         grouped: Dict[int, list] = {}
@@ -1759,6 +1778,22 @@ class _Engine:
 
     def _set_mechanics(self, weighted: Sequence[tuple]) -> None:
         self.modifiers = [(m, w) for m, w, _ in weighted if "modifier" in m]
+        self.all_targets = {}
+        self.cost_adjustments = []
+        self.free_energy = self.free_stars = self.retained = 0.0
+        for m, w in self.modifiers:
+            name = m["modifier"]
+            if name == "energy_cost":
+                self.cost_adjustments.append((m, w))
+            elif name == "card_target":
+                key = m["filter"]["card"].upper()
+                self.all_targets[key] = min(1.0, self.all_targets.get(key, 0.0) + w)
+            elif name == "retain_hand":
+                self.retained += w * m.get("uses", 1.0)
+            elif name == "free_energy_cost":
+                self.free_energy += w * m["uses"]
+            elif name == "free_star_cost":
+                self.free_stars += w * m["uses"]
         self.events = [(m, w, owner) for m, w, owner in weighted if "modifier" not in m]
 
     def _activate(self, plays: Mapping[int, float], drawn: float) -> None:
@@ -1768,7 +1803,7 @@ class _Engine:
         first_turn = min(turns, (self.size / max(drawn, 1e-9) + 1.0) / 2.0)
         weighted = list(self.relic_mechanics)
         seen_cards: set[int] = set()
-        for card in self.cards:
+        for card in self.power_cards:
             first_copy = id(card) not in seen_cards
             seen_cards.add(id(card))
             owner = card if first_copy else _DUP_OWNER
@@ -1795,7 +1830,10 @@ class _Engine:
                         # A fixed effect or a modifier: it is simply there for
                         # as many turns as it has stacks.
                         weight = min(1.0, rate * min(max(use.stacks, 1.0), turns))
-                    weighted.append((mechanic, weight, owner))
+                    active = weight
+                    if mechanic.get("modifier") in {"free_energy_cost", "free_star_cost"}:
+                        active = max(0.0, weight - min(1.0, rate * turns) / turns)
+                    weighted.append((mechanic, active, owner))
         self._set_mechanics(weighted)
 
     def _fight_share(self, flt: Optional[Mapping]) -> float:
@@ -1816,9 +1854,11 @@ class _Engine:
     def _base_cost(self, card: CardProfile) -> Optional[float]:
         if card.x_cost or card.cost is None:
             return None
+        if not self.cost_adjustments:
+            return max(0.0, card.cost)
         delta = sum(
-            float(m.get("add") or 0.0) * w for m, w in self.modifiers
-            if m["modifier"] == "energy_cost" and self._matches(card, m.get("filter"), None)
+            float(m.get("add") or 0.0) * w for m, w in self.cost_adjustments
+            if self._matches(card, m.get("filter"), None)
         )
         return max(0.0, card.cost + delta)
 
@@ -2157,6 +2197,14 @@ class _Engine:
                     brick_demand += n * eff_brick
                 elif id(c) not in self.upgraded_base:
                     brick_demand += n * rates[id(c)] * brick_cost[id(c)]
+            # First k plays, discounted for imperfect sequencing. A share of
+            # actual payable demand cannot refund X, bricks or already free cards.
+            if self.free_energy or self.free_stars:
+                offered = max(1.0, sum(n * rates[id(c)] for c, n in self.copies))
+                discount = 0.75 * min(1.0, self.free_energy / offered)
+                demand *= 1.0 - discount
+                for key in paid_energy:
+                    paid_energy[key] *= 1.0 - discount
             energy_demand = demand + brick_demand
             playable = min(1.0, supply / demand) if demand > 0 else 1.0
             # A retained card waits in hand until it can be paid for, so it is
@@ -2200,7 +2248,8 @@ class _Engine:
             # only death resets them): star cards share the fight's stars.
             star_demand = sum(n * plays[id(c)] * c.star_cost for c, n in self.copies if c.star_cost)
             if star_demand > 0:
-                star_playable = min(1.0, star_supply / star_demand)
+                free = 0.75 * min(1.0, self.free_stars / offered) if self.free_stars else 0.0
+                star_playable = min(1.0, free + star_supply / star_demand)
                 # Copies share one profile (and one entry in ``plays``).
                 for key in {id(c) for c in self.cards if c.star_cost}:
                     plays[key] *= star_playable
@@ -2300,6 +2349,11 @@ class _Engine:
                                 if resolved.get("source") != "arrow":
                                     totals.non_arrow_hits += hits
                     applied_times = plays[id(card)] * chance * copies
+                    if (self.all_targets and resolved.get("kind") == "damage"
+                            and resolved.get("target", "single") == "single"):
+                        converted = applied_times * self.all_targets.get(card.card_id, 0.0)
+                        self._apply(totals, {**resolved, "target": "all"}, converted, card_x)
+                        applied_times -= converted
                     self._apply(totals, resolved, applied_times, card_x)
                     if resolved.get("kind") == "damage":
                         prior_damage += self._expected_effect_damage(resolved, card, card_x, chance)
@@ -2360,7 +2414,8 @@ class _Engine:
             previous_discards = totals.discards
             previous_chosen = totals.chosen_discards
             self.last_plays = plays
-            self._activate(plays, drawn)
+            if self.power_cards:
+                self._activate(plays, drawn)
         return (
             self._capabilities(totals, drawn, size, supply, energy_demand, plays),
             tuple(dict.fromkeys(totals.gaps)),
@@ -2691,7 +2746,13 @@ class _Engine:
     def _condition_chance(self, condition: Mapping, card: Optional[CardProfile] = None) -> float:
         chance = 1.0
         for key, value in condition.items():
-            if key == "target_has_power":
+            if key == "draw_pile_empty":
+                # Landing exactly on the last draw is rare. Extra draws
+                # provide more stopping points, capped for imperfect control.
+                extra = max(0.0, self.pass_drawn - float(self.params["hand_size"]))
+                empty = min(0.35, (0.25 + 0.5 * extra) / max(1.0, self.pass_size))
+                chance *= empty if value else 1.0 - empty
+            elif key == "target_has_power":
                 chance *= self.estimates["vulnerable_uptime" if value == "Vulnerable" else "weak_uptime"]
             elif key == "exhaust_pile_at_least":
                 chance *= _poisson_at_least(self.estimates["exhaust_pile"], int(value))
@@ -3022,9 +3083,14 @@ class _Engine:
                     eff_share = share * self._source_availability(effect)
                     eff_share *= self._condition_chance(effect.get("condition") or {}, card)
                     target = effect.get("target") or "single"
+                    bonus = extra * plays[id(card)] * eff_share
+                    if target == "single" and self.all_targets:
+                        converted = bonus * self.all_targets.get(card.card_id, 0.0)
+                        totals.all += converted
+                        bonus -= converted
                     if effect.get("source") == "osty":
                         target = f"osty_{target}"
-                    setattr(totals, target, getattr(totals, target) + extra * plays[id(card)] * eff_share)
+                    setattr(totals, target, getattr(totals, target) + bonus)
 
     def _apply_block_modifiers(self, totals: _Totals, plays: Mapping[int, float]) -> None:
         turns = self.situation.fight_turns
@@ -3440,6 +3506,13 @@ class _Engine:
                 cap = m.get("max")
                 kept_block += w * (min(surplus, float(cap)) if cap else surplus)
         powered_block = max(0.0, effective_block - totals.unpowered_block)
+        # Carrying an unused card improves selection, but creates neither a
+        # draw trigger nor block without block cards and incoming damage.
+        kept = 0.0
+        if self.retained:
+            played = sum(n * plays[id(c)] for c, n in self.copies)
+            kept = min(self.retained, max(0.0, drawn - played))
+        kept_block += 0.04 * kept * min(incoming, powered_block)
         return {
             # Orb and ValueProp.Unpowered damage ignore Strength, Vigor,
             # Vulnerable and Weak.
@@ -3479,8 +3552,8 @@ class _Engine:
             "scaling": totals.strength_rate * growth * attack_hits * amplify,
             # Extra cards seen per turn beyond the base hand. Deck size is
             # not counted here: it already lowers every card's per-turn rate.
-            "cycle": max(0.0, drawn - float(params["hand_size"])),
-            "energy": supply / demand if demand > 0 else float(params["satisfaction_cap"]),
+            "cycle": max(0.0, drawn - float(params["hand_size"])) + 0.20 * kept,
+            "energy": (supply + 0.04 * kept * min(demand, supply)) / demand if demand > 0 else float(params["satisfaction_cap"]),
         }
 
 
