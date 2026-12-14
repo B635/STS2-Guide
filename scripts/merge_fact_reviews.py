@@ -42,7 +42,7 @@ EFFECT_KINDS = SUPPORTED_EFFECTS | {
     "remove_from_deck", "rest_site_option", "force_event", "kill_owner", "kill_target",
     "enchantment_amount", "set_cost",
     # the Fool (TASK-029, docs/dev/mechanic-facts.md "愚者")
-    "arrow_slots", "dislodge_arrow", "grow_card_var",
+    "arrow_slots", "dislodge_arrow", "grow_card_var", "lose_all_melodies",
 }
 WHEN = {
     "combat_start", "turn_start", "turn_end", "card_played", "card_exhausted",
@@ -53,7 +53,7 @@ WHEN = {
     "combat_end", "rest_site", "room_entered", "map_generated", "quest_complete",
     "stars_gained", "damage_dealt", "forge", "osty_hp_lost", "orb_evoked", "energy_spent", "power_removed",
     "orb_passive_or_evoke",
-    "arrow_shot", "arrow_impaled", "arrow_dislodged",
+    "arrow_shot", "arrow_impaled", "arrow_dislodged", "creature_died",
 }
 MODIFIERS = {
     "hand_draw", "max_energy", "damage", "block", "energy_cost", "x_value",

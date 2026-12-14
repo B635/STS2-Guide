@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from advisor.combat_calibration import default_calibration_path, load_calibration_model
+from advisor.run_history import load_run
 from realtime.controller import PystrayTrayBackend
 from realtime.installation import DiscoveryResult
 from realtime.post_run_review import (
@@ -31,7 +33,7 @@ from realtime.post_run_review import (
 from realtime.public_beta import build_public_beta_controller
 from review import html_report
 from review.engine import Engine
-from review.run_review import review_file
+from review.run_review import RunReview, review_file
 from storage.release_database import build_release_database
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -250,6 +252,8 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         self.assertIn('data-evidence="C"', doc)
 
     def test_unscored_shop_purchase_is_not_misreported_as_engine_top(self):
+        # Unmodified 1791474137 F03-shop (engine_top == leave in v0.115.0):
+        # choice-cell faithfully shows the unscored purchase and never echoes leave.
         before_hash = _sha256_bytes(UNSCORED_SHOP_RUN)
         doc = html_report.render_run_review_html(UNSCORED_SHOP_RUN, engine=self.engine)
         self.assertEqual(before_hash, _sha256_bytes(UNSCORED_SHOP_RUN))
@@ -260,9 +264,27 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         )
         self.assertIsNotNone(f03_match)
         f03_row = f03_match.group(0)
-        self.assertIn("已购买（1 项未计分商品）", f03_row)
-        self.assertIn("<td>播种</td>", f03_row)
-        self.assertNotIn('<td class="choice-cell">播种</td>', f03_row)
+        self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', f03_row)
+        self.assertIn("<td>离开商店</td>", f03_row)
+        self.assertNotIn('<td class="choice-cell">离开商店</td>', f03_row)
+
+        # In-memory variant where engine_top recommends buying a specific card
+        # (GRAVE_WARDEN / 守墓人): choice-cell still shows the unscored purchase,
+        # never misreporting the engine_top card as the player's purchase.
+        buy_run = copy.deepcopy(load_run(UNSCORED_SHOP_RUN))
+        buy_run["map_point_history"][0][2]["player_stats"][0]["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
+        buy_review = RunReview(self.engine, buy_run, "1791474137-buy")
+        buy_doc = html_report.render_review_html(buy_review)
+        buy_f03_match = re.search(
+            r'<tr[^>]*data-kind="shop"[^>]*>.*?F03.*?</tr>',
+            buy_doc,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(buy_f03_match)
+        buy_f03_row = buy_f03_match.group(0)
+        self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', buy_f03_row)
+        self.assertIn("<td>守墓人</td>", buy_f03_row)
+        self.assertNotIn('<td class="choice-cell">守墓人</td>', buy_f03_row)
 
     def test_collected_single_player_run_renders_end_to_end_readonly(self):
         if not COLLECTED_ROOT.is_dir():

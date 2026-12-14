@@ -764,7 +764,7 @@ POTION_REVIEWED_SPECS: Dict[str, Dict[str, Any]] = {
         "expect_calls": ["CardFactory::GetDistinctForCombat", "CardModel::SetToFreeThisTurn", "CardPileCmd::AddGeneratedCardsToCombat"],
         "evidence": [
             "Usage=CombatOnly(1), TargetType=AnyPlayer(5), Rarity=Uncommon(2)",
-            "<OnUse>d__6: loops 3 melody CardTags (Wah/Cho/Ki), picks 1 distinct unlocked card per tag, SetToFreeThisTurn, AddGeneratedCardsToCombat(Hand)",
+            "<OnUse>d__8: loops 3 melody CardTags (Wah/Cho/Ki), picks 1 distinct unlocked card per tag, SetToFreeThisTurn, AddGeneratedCardsToCombat(Hand)",
         ],
     },
     "CLARITY": {
@@ -1406,7 +1406,7 @@ def build_potion_facts(raw: Dict[str, Any], knowledge_potions: Dict[str, Dict[st
         }
 
     manifest_path = ROOT / "packaging" / "compatibility.json"
-    game_version = "0.114.0"
+    game_version = "0.115.0"
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         game_version = str((manifest.get("game") or {}).get("version") or game_version)

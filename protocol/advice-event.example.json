@@ -18,13 +18,13 @@
   "compatibility": {
     "status": "compatible",
     "manifest_version": 2,
-    "release_fingerprint": "ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b",
-    "guide_version": "0.3.16-alpha.0",
+    "release_fingerprint": "378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60",
+    "guide_version": "0.4.0-alpha.0",
     "state_event_schema_version": 9,
     "producer_id": "STS2GuideReadOnlyExporter",
-    "producer_version": "0.3.18",
-    "game_version": "0.114.0",
-    "game_assembly_sha256": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
+    "producer_version": "0.4.0",
+    "game_version": "0.115.0",
+    "game_assembly_sha256": "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0",
     "capability": "card_reward",
     "capability_status": "enabled"
   },

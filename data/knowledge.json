@@ -822,13 +822,13 @@
         "CalculatedDamage": 6
       },
       "upgrade": {
-        "calculationbase": "+1",
-        "extradamage": "+1"
+        "calculationbase": "+2",
+        "extradamage": "+2"
       },
-      "upgrade_description": "造成6点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加7。",
+      "upgrade_description": "造成8点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加8。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌苦闷（fool，罕见，攻击，费用1）：造成6点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加6。，伤害6，升级后：造成6点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加7。"
+      "embed_text": "卡牌苦闷（fool，罕见，攻击，费用1）：造成6点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加6。，伤害6，升级后：造成8点伤害。\n你每在这场战斗中生成过一张悲伤，造成的伤害就增加8。"
     },
     {
       "id": "ANOINTED",
@@ -1079,7 +1079,7 @@
     {
       "id": "ARROW_STAB",
       "name": "箭矢戳击",
-      "description": "造成13点伤害。\n获得6点瞄准。",
+      "description": "造成14点伤害。\n获得6点瞄准。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -1090,7 +1090,7 @@
       "rarity_key": "Common",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 13,
+      "damage": 14,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -1101,15 +1101,15 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 13,
+        "Damage": 14,
         "AimPower": 6,
         "Aim": 6
       },
       "upgrade": {
-        "damage": "+2",
+        "damage": "+3",
         "aimpower": "+2"
       },
-      "upgrade_description": "造成15点伤害。\n获得8点瞄准。",
+      "upgrade_description": "造成17点伤害。\n获得8点瞄准。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -1119,7 +1119,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌箭矢戳击（fool，普通，攻击，费用2）：造成13点伤害。\n获得6点瞄准。，伤害13，升级后：造成15点伤害。\n获得8点瞄准。"
+      "embed_text": "卡牌箭矢戳击（fool，普通，攻击，费用2）：造成14点伤害。\n获得6点瞄准。，伤害14，升级后：造成17点伤害。\n获得8点瞄准。"
     },
     {
       "id": "ARSENAL",
@@ -2254,7 +2254,7 @@
     {
       "id": "BLIGHT_STRIKE",
       "name": "荒疫打击",
-      "description": "造成8点伤害。\n给予等量于所造成伤害的灾厄。",
+      "description": "造成9点伤害。\n给予等量于所造成伤害的灾厄。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -2265,7 +2265,7 @@
       "rarity_key": "Common",
       "color": "necrobinder",
       "target": "AnyEnemy",
-      "damage": 8,
+      "damage": 9,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -2278,15 +2278,15 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Damage": 8
+        "Damage": 9
       },
       "upgrade": {
         "damage": "+2"
       },
-      "upgrade_description": "造成10点伤害。\n给予等量于所造成伤害的灾厄。",
+      "upgrade_description": "造成11点伤害。\n给予等量于所造成伤害的灾厄。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌荒疫打击（necrobinder，普通，攻击，费用1）：造成8点伤害。\n给予等量于所造成伤害的灾厄。，伤害8，标签：Strike，升级后：造成10点伤害。\n给予等量于所造成伤害的灾厄。"
+      "embed_text": "卡牌荒疫打击（necrobinder，普通，攻击，费用1）：造成9点伤害。\n给予等量于所造成伤害的灾厄。，伤害9，标签：Strike，升级后：造成11点伤害。\n给予等量于所造成伤害的灾厄。"
     },
     {
       "id": "BLOODLETTING",
@@ -2363,7 +2363,7 @@
     {
       "id": "BLOSSOM_SHOT",
       "name": "绽放射击",
-      "description": "发射一支箭矢，造成11点伤害，并获得等同于所造成的伤害量的拉伸。",
+      "description": "发射一支箭矢，造成14点伤害，并获得等同于所造成的伤害量的拉伸。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -2374,7 +2374,7 @@
       "rarity_key": "Uncommon",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 11,
+      "damage": 14,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -2387,15 +2387,15 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Damage": 11
+        "Damage": 14
       },
       "upgrade": {
-        "damage": "+3"
+        "damage": "+4"
       },
-      "upgrade_description": "发射一支箭矢，造成14点伤害，并获得等同于所造成的伤害量的拉伸。",
+      "upgrade_description": "发射一支箭矢，造成18点伤害，并获得等同于所造成的伤害量的拉伸。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌绽放射击（fool，罕见，攻击，费用2）：发射一支箭矢，造成11点伤害，并获得等同于所造成的伤害量的拉伸。，伤害11，标签：Shoot，升级后：发射一支箭矢，造成14点伤害，并获得等同于所造成的伤害量的拉伸。"
+      "embed_text": "卡牌绽放射击（fool，罕见，攻击，费用2）：发射一支箭矢，造成14点伤害，并获得等同于所造成的伤害量的拉伸。，伤害14，标签：Shoot，升级后：发射一支箭矢，造成18点伤害，并获得等同于所造成的伤害量的拉伸。"
     },
     {
       "id": "BLOT_OUT_THE_SKY",
@@ -4309,8 +4309,8 @@
     {
       "id": "CHO_CHORUS",
       "name": "啾 副歌",
-      "description": "获得14点格挡。\n打出你手牌中的所有“哇”和“叽”牌。",
-      "cost": 3,
+      "description": "获得10点格挡。\n打出你手牌中的所有“哇”和“叽”牌。",
+      "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -4321,7 +4321,7 @@
       "color": "fool",
       "target": "Self",
       "damage": null,
-      "block": 14,
+      "block": 10,
       "hit_count": null,
       "cards_draw": null,
       "energy_gain": null,
@@ -4333,15 +4333,15 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Block": 14
+        "Block": 10
       },
       "upgrade": {
         "block": "+4"
       },
-      "upgrade_description": "获得18点格挡。\n打出你手牌中的所有“哇”和“叽”牌。",
+      "upgrade_description": "获得14点格挡。\n打出你手牌中的所有“哇”和“叽”牌。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌啾 副歌（fool，稀有，技能，费用3）：获得14点格挡。\n打出你手牌中的所有“哇”和“叽”牌。，格挡14，标签：Cho，升级后：获得18点格挡。\n打出你手牌中的所有“哇”和“叽”牌。"
+      "embed_text": "卡牌啾 副歌（fool，稀有，技能，费用2）：获得10点格挡。\n打出你手牌中的所有“哇”和“叽”牌。，格挡10，标签：Cho，升级后：获得14点格挡。\n打出你手牌中的所有“哇”和“叽”牌。"
     },
     {
       "id": "CHO_FIRM",
@@ -4421,7 +4421,7 @@
     {
       "id": "CHO_LIMBS",
       "name": "啾 四肢",
-      "description": "获得5点格挡两次。\n如果你拥有哇 旋律或叽 旋律，则耗能减少2。",
+      "description": "获得5点格挡两次。\n如果你拥有“哇”或“叽”旋律，则耗能减少2。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -4451,10 +4451,10 @@
       "upgrade": {
         "block": "+2"
       },
-      "upgrade_description": "获得7点格挡两次。\n如果你拥有哇 旋律或叽 旋律，则耗能减少2。",
+      "upgrade_description": "获得7点格挡两次。\n如果你拥有“哇”或“叽”旋律，则耗能减少2。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌啾 四肢（fool，罕见，技能，费用2）：获得5点格挡两次。\n如果你拥有哇 旋律或叽 旋律，则耗能减少2。，格挡5，标签：Cho，升级后：获得7点格挡两次。\n如果你拥有哇 旋律或叽 旋律，则耗能减少2。"
+      "embed_text": "卡牌啾 四肢（fool，罕见，技能，费用2）：获得5点格挡两次。\n如果你拥有“哇”或“叽”旋律，则耗能减少2。，格挡5，标签：Cho，升级后：获得7点格挡两次。\n如果你拥有“哇”或“叽”旋律，则耗能减少2。"
     },
     {
       "id": "CHO_READY",
@@ -4759,7 +4759,7 @@
     {
       "id": "CODA",
       "name": "终曲",
-      "description": "造成40点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。",
+      "description": "造成45点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。",
       "cost": 6,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -4770,7 +4770,7 @@
       "rarity_key": "Rare",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 40,
+      "damage": 45,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -4781,16 +4781,16 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 40,
+        "Damage": 45,
         "costReductionPerMelody": 2
       },
       "upgrade": {
         "damage": "+15"
       },
-      "upgrade_description": "造成55点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。",
+      "upgrade_description": "造成60点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌终曲（fool，稀有，攻击，费用6）：造成40点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。，伤害40，升级后：造成55点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。"
+      "embed_text": "卡牌终曲（fool，稀有，攻击，费用6）：造成45点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。，伤害45，升级后：造成60点伤害。\n你拥有的每种旋律会使这张牌的耗能减少2。"
     },
     {
       "id": "COLD_SNAP",
@@ -5030,7 +5030,7 @@
     {
       "id": "COMPOST",
       "name": "堆肥",
-      "description": "当有敌人死亡时，所有玩家获得。",
+      "description": "每当有生物死亡时，所有玩家获得1点能量。",
       "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -5057,10 +5057,10 @@
       "upgrade": {
         "energy": "+1"
       },
-      "upgrade_description": "当有敌人死亡时，所有玩家获得。",
+      "upgrade_description": "每当有生物死亡时，所有玩家获得2点能量。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌堆肥（fool，罕见，能力，费用0）：当有敌人死亡时，所有玩家获得。，升级后：当有敌人死亡时，所有玩家获得。"
+      "embed_text": "卡牌堆肥（fool，罕见，能力，费用0）：每当有生物死亡时，所有玩家获得1点能量。，升级后：每当有生物死亡时，所有玩家获得2点能量。"
     },
     {
       "id": "CONCOCT",
@@ -6352,8 +6352,8 @@
     {
       "id": "DEATH_MARCH",
       "name": "死亡行军",
-      "description": "造成8点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成4点伤害。",
-      "cost": 1,
+      "description": "造成4点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成4点伤害。",
+      "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -6363,7 +6363,7 @@
       "rarity_key": "Uncommon",
       "color": "necrobinder",
       "target": "AnyEnemy",
-      "damage": 8,
+      "damage": 4,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -6374,18 +6374,18 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "CalculationBase": 8,
+        "CalculationBase": 4,
         "ExtraDamage": 4,
-        "CalculatedDamage": 8
+        "CalculatedDamage": 4
       },
       "upgrade": {
-        "calculationbase": "+1",
+        "calculationbase": "+2",
         "extradamage": "+2"
       },
-      "upgrade_description": "造成8点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成6点伤害。",
+      "upgrade_description": "造成6点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成6点伤害。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌死亡行军（necrobinder，罕见，攻击，费用1）：造成8点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成4点伤害。，伤害8，升级后：造成8点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成6点伤害。"
+      "embed_text": "卡牌死亡行军（necrobinder，罕见，攻击，费用0）：造成4点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成4点伤害。，伤害4，升级后：造成6点伤害。\n你在回合进行中每抽到一张牌，都会使其额外造成6点伤害。"
     },
     {
       "id": "DEBILITATE",
@@ -7410,7 +7410,7 @@
     {
       "id": "DISLIKE_YOU",
       "name": "不喜欢你",
-      "description": "造成8点伤害。\n这名敌人在本回合从射击中额外受到50%伤害。",
+      "description": "造成8点伤害。\n这名敌人从下一次射击中额外受到50%伤害。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -7440,7 +7440,7 @@
         "damage": "+1",
         "dislikeyoupower": "+25"
       },
-      "upgrade_description": "造成9点伤害。\n这名敌人在本回合从射击中额外受到75%伤害。",
+      "upgrade_description": "造成9点伤害。\n这名敌人从下一次射击中额外受到75%伤害。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -7450,7 +7450,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌不喜欢你（fool，罕见，攻击，费用1）：造成8点伤害。\n这名敌人在本回合从射击中额外受到50%伤害。，伤害8，升级后：造成9点伤害。\n这名敌人在本回合从射击中额外受到75%伤害。"
+      "embed_text": "卡牌不喜欢你（fool，罕见，攻击，费用1）：造成8点伤害。\n这名敌人从下一次射击中额外受到50%伤害。，伤害8，升级后：造成9点伤害。\n这名敌人从下一次射击中额外受到75%伤害。"
     },
     {
       "id": "DISMANTLE",
@@ -8666,7 +8666,7 @@
     {
       "id": "EPIC_RETRIEVAL",
       "name": "取箭神技",
-      "description": "造成15点伤害。\n如果这张牌让一支箭矢松脱，则获得。",
+      "description": "造成16点伤害。\n如果这张牌让一支箭矢松脱，则获得3点能量。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -8677,7 +8677,7 @@
       "rarity_key": "Uncommon",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 15,
+      "damage": 16,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -8688,17 +8688,17 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 15,
+        "Damage": 16,
         "Energy": 3
       },
       "upgrade": {
         "damage": "+5",
         "energy": "+1"
       },
-      "upgrade_description": "造成20点伤害。\n如果这张牌让一支箭矢松脱，则获得。",
+      "upgrade_description": "造成21点伤害。\n如果这张牌让一支箭矢松脱，则获得4点能量。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌取箭神技（fool，罕见，攻击，费用2）：造成15点伤害。\n如果这张牌让一支箭矢松脱，则获得。，伤害15，升级后：造成20点伤害。\n如果这张牌让一支箭矢松脱，则获得。"
+      "embed_text": "卡牌取箭神技（fool，罕见，攻击，费用2）：造成16点伤害。\n如果这张牌让一支箭矢松脱，则获得3点能量。，伤害16，升级后：造成21点伤害。\n如果这张牌让一支箭矢松脱，则获得4点能量。"
     },
     {
       "id": "EQUILIBRIUM",
@@ -9254,18 +9254,18 @@
     {
       "id": "FEAR",
       "name": "恐惧",
-      "description": "造成7点伤害。\n给予1层易伤。",
+      "description": "给予2层易伤。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
-      "type": "攻击",
-      "type_key": "Attack",
+      "type": "技能",
+      "type_key": "Skill",
       "rarity": "普通",
       "rarity_key": "Common",
       "color": "necrobinder",
       "target": "AnyEnemy",
-      "damage": 7,
+      "damage": null,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -9280,25 +9280,23 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 7,
-        "VulnerablePower": 1,
-        "Vulnerable": 1
+        "VulnerablePower": 2,
+        "Vulnerable": 2
       },
       "upgrade": {
-        "damage": "+1",
         "vulnerable": "+1"
       },
-      "upgrade_description": "造成8点伤害。\n给予2层易伤。",
+      "upgrade_description": "给予3层易伤。",
       "type_variants": null,
       "powers_applied": [
         {
           "id": null,
           "name": null,
-          "amount": 1,
+          "amount": 2,
           "target": null
         }
       ],
-      "embed_text": "卡牌恐惧（necrobinder，普通，攻击，费用1）：造成7点伤害。\n给予1层易伤。，伤害7，关键词：虚无，升级后：造成8点伤害。\n给予2层易伤。"
+      "embed_text": "卡牌恐惧（necrobinder，普通，技能，费用1）：给予2层易伤。，关键词：虚无，升级后：给予3层易伤。"
     },
     {
       "id": "FEED",
@@ -11255,7 +11253,7 @@
     {
       "id": "GROWTH",
       "name": "生长",
-      "description": "获得8点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。",
+      "description": "获得9点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -11267,7 +11265,7 @@
       "color": "fool",
       "target": "Self",
       "damage": null,
-      "block": 8,
+      "block": 9,
       "hit_count": null,
       "cards_draw": null,
       "energy_gain": null,
@@ -11279,15 +11277,15 @@
         "SADNESS"
       ],
       "vars": {
-        "Block": 8
+        "Block": 9
       },
       "upgrade": {
         "block": "+3"
       },
-      "upgrade_description": "获得11点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。",
+      "upgrade_description": "获得12点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌生长（fool，罕见，技能，费用1）：获得8点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。，格挡8，升级后：获得11点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。"
+      "embed_text": "卡牌生长（fool，罕见，技能，费用1）：获得9点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。，格挡9，升级后：获得12点格挡。\n将你手牌中的一张随机悲伤变化为这张牌。"
     },
     {
       "id": "GUARDS",
@@ -11627,7 +11625,7 @@
     {
       "id": "HARMONIC_SHIELD",
       "name": "和声之盾",
-      "description": "获得4点格挡。\n你每有一种旋律，额外获得4点格挡。",
+      "description": "获得5点格挡。\n你每有一种旋律，额外获得格挡一次。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -11639,7 +11637,7 @@
       "color": "fool",
       "target": "Self",
       "damage": null,
-      "block": 4,
+      "block": 5,
       "hit_count": null,
       "cards_draw": null,
       "energy_gain": null,
@@ -11649,17 +11647,17 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "CalculationBase": 4,
-        "CalculationExtra": 4
+        "Block": 5,
+        "CalculationBase": 1,
+        "CalculationExtra": 1
       },
       "upgrade": {
-        "calculationbase": "+2",
-        "calculationextra": "+2"
+        "block": "+2"
       },
-      "upgrade_description": "获得6点格挡。\n你每有一种旋律，额外获得6点格挡。",
+      "upgrade_description": "获得7点格挡。\n你每有一种旋律，额外获得格挡一次。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌和声之盾（fool，罕见，技能，费用1）：获得4点格挡。\n你每有一种旋律，额外获得4点格挡。，格挡4，升级后：获得6点格挡。\n你每有一种旋律，额外获得6点格挡。"
+      "embed_text": "卡牌和声之盾（fool，罕见，技能，费用1）：获得5点格挡。\n你每有一种旋律，额外获得格挡一次。，格挡5，升级后：获得7点格挡。\n你每有一种旋律，额外获得格挡一次。"
     },
     {
       "id": "HAUNT",
@@ -12351,7 +12349,7 @@
     {
       "id": "HOBBLING_SHOT",
       "name": "蹒跚射击",
-      "description": "发射一支箭矢造成13点伤害并施加1层虚弱和易伤。",
+      "description": "发射一支箭矢造成12点伤害并施加1层虚弱和易伤。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -12362,7 +12360,7 @@
       "rarity_key": "Uncommon",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 13,
+      "damage": 12,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -12376,16 +12374,16 @@
       "spawns_cards": null,
       "vars": {
         "Power": 1,
-        "Damage": 13
+        "Damage": 12
       },
       "upgrade": {
-        "damage": "+1",
+        "damage": "+2",
         "power": "+1"
       },
       "upgrade_description": "发射一支箭矢造成14点伤害并施加2层虚弱和易伤。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌蹒跚射击（fool，罕见，攻击，费用1）：发射一支箭矢造成13点伤害并施加1层虚弱和易伤。，伤害13，标签：Shoot，升级后：发射一支箭矢造成14点伤害并施加2层虚弱和易伤。"
+      "embed_text": "卡牌蹒跚射击（fool，罕见，攻击，费用1）：发射一支箭矢造成12点伤害并施加1层虚弱和易伤。，伤害12，标签：Shoot，升级后：发射一支箭矢造成14点伤害并施加2层虚弱和易伤。"
     },
     {
       "id": "HOLOGRAM",
@@ -13708,7 +13706,7 @@
     {
       "id": "KI_REST",
       "name": "叽 休止符",
-      "description": "下回合获得。\n如果你拥有哇 旋律或啾 旋律，则在本回合保留你的手牌。",
+      "description": "下回合获得4点能量。\n如果你拥有“哇”或“啾”旋律，则在本回合保留你的手牌。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -13737,15 +13735,15 @@
       "upgrade": {
         "energy": "+1"
       },
-      "upgrade_description": "下回合获得。\n如果你拥有哇 旋律或啾 旋律，则在本回合保留你的手牌。",
+      "upgrade_description": "下回合获得5点能量。\n如果你拥有“哇”或“啾”旋律，则在本回合保留你的手牌。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌叽 休止符（fool，罕见，技能，费用2）：下回合获得。\n如果你拥有哇 旋律或啾 旋律，则在本回合保留你的手牌。，标签：Ki，升级后：下回合获得。\n如果你拥有哇 旋律或啾 旋律，则在本回合保留你的手牌。"
+      "embed_text": "卡牌叽 休止符（fool，罕见，技能，费用2）：下回合获得4点能量。\n如果你拥有“哇”或“啾”旋律，则在本回合保留你的手牌。，标签：Ki，升级后：下回合获得5点能量。\n如果你拥有“哇”或“啾”旋律，则在本回合保留你的手牌。"
     },
     {
       "id": "KI_VERSE",
       "name": "叽 诗句",
-      "description": "本回合你打出的下一张“哇”、“啾”或“叽”牌会被额外打出一次。",
+      "description": "你打出的下一张“哇”或“啾”牌会被额外打出一次。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -13775,7 +13773,7 @@
       "upgrade": {
         "kiversepower": "+1"
       },
-      "upgrade_description": "本回合你打出的下[]张“哇”、“啾”或“叽”牌会被额外打出一次。",
+      "upgrade_description": "你打出的下2张“哇”或“啾”牌会被额外打出一次。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -13785,7 +13783,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌叽 诗句（fool，稀有，技能，费用1）：本回合你打出的下一张“哇”、“啾”或“叽”牌会被额外打出一次。，标签：Ki，升级后：本回合你打出的下[]张“哇”、“啾”或“叽”牌会被额外打出一次。"
+      "embed_text": "卡牌叽 诗句（fool，稀有，技能，费用1）：你打出的下一张“哇”或“啾”牌会被额外打出一次。，标签：Ki，升级后：你打出的下2张“哇”或“啾”牌会被额外打出一次。"
     },
     {
       "id": "KI_WHIP",
@@ -14357,7 +14355,7 @@
       "id": "LOCKED_IN",
       "name": "凝神",
       "description": "将你抽牌堆中的一张发射牌放入你的手牌。",
-      "cost": 1,
+      "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -14373,18 +14371,22 @@
       "cards_draw": null,
       "energy_gain": null,
       "hp_loss": null,
-      "keywords": null,
-      "keywords_key": null,
+      "keywords": [
+        "消耗"
+      ],
+      "keywords_key": [
+        "Exhaust"
+      ],
       "tags": null,
       "spawns_cards": null,
       "vars": null,
       "upgrade": {
-        "cost": 0
+        "remove_exhaust": 1
       },
       "upgrade_description": null,
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌凝神（fool，罕见，技能，费用1）：将你抽牌堆中的一张发射牌放入你的手牌。"
+      "embed_text": "卡牌凝神（fool，罕见，技能，费用0）：将你抽牌堆中的一张发射牌放入你的手牌。，关键词：消耗"
     },
     {
       "id": "LOOP",
@@ -14467,7 +14469,7 @@
     {
       "id": "LULLABY",
       "name": "摇篮曲",
-      "description": "当你获得所有旋律时，获得12点格挡。",
+      "description": "当你获得所有旋律时，获得16点格挡。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -14489,23 +14491,23 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "LullabyPower": 12,
-        "Lullaby": 12
+        "LullabyPower": 16,
+        "Lullaby": 16
       },
       "upgrade": {
         "lullabypower": "+4"
       },
-      "upgrade_description": "当你获得所有旋律时，获得16点格挡。",
+      "upgrade_description": "当你获得所有旋律时，获得20点格挡。",
       "type_variants": null,
       "powers_applied": [
         {
           "id": null,
           "name": null,
-          "amount": 12,
+          "amount": 16,
           "target": null
         }
       ],
-      "embed_text": "卡牌摇篮曲（fool，稀有，能力，费用1）：当你获得所有旋律时，获得12点格挡。，升级后：当你获得所有旋律时，获得16点格挡。"
+      "embed_text": "卡牌摇篮曲（fool，稀有，能力，费用1）：当你获得所有旋律时，获得16点格挡。，升级后：当你获得所有旋律时，获得20点格挡。"
     },
     {
       "id": "LUMINESCE",
@@ -16136,7 +16138,7 @@
     {
       "id": "NAIL",
       "name": "钉住",
-      "description": "如果敌人处于扎穿状态，则造成20点伤害并给予2层虚弱和易伤。",
+      "description": "如果敌人处于扎穿状态，则造成25点伤害并给予2层虚弱和易伤。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -16147,7 +16149,7 @@
       "rarity_key": "Rare",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 20,
+      "damage": 25,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -16159,16 +16161,16 @@
       "spawns_cards": null,
       "vars": {
         "Power": 2,
-        "Damage": 20
+        "Damage": 25
       },
       "upgrade": {
         "damage": "+5",
         "power": "+1"
       },
-      "upgrade_description": "如果敌人处于扎穿状态，则造成25点伤害并给予3层虚弱和易伤。",
+      "upgrade_description": "如果敌人处于扎穿状态，则造成30点伤害并给予3层虚弱和易伤。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌钉住（fool，稀有，攻击，费用2）：如果敌人处于扎穿状态，则造成20点伤害并给予2层虚弱和易伤。，伤害20，升级后：如果敌人处于扎穿状态，则造成25点伤害并给予3层虚弱和易伤。"
+      "embed_text": "卡牌钉住（fool，稀有，攻击，费用2）：如果敌人处于扎穿状态，则造成25点伤害并给予2层虚弱和易伤。，伤害25，升级后：如果敌人处于扎穿状态，则造成30点伤害并给予3层虚弱和易伤。"
     },
     {
       "id": "NECRO_MASTERY",
@@ -16949,22 +16951,20 @@
       "cards_draw": null,
       "energy_gain": null,
       "hp_loss": null,
-      "keywords": [
-        "消耗"
-      ],
-      "keywords_key": [
-        "Exhaust"
-      ],
+      "keywords": null,
+      "keywords_key": null,
       "tags": null,
       "spawns_cards": null,
-      "vars": null,
-      "upgrade": {
-        "remove_exhaust": 1
+      "vars": {
+        "Cards": 1
       },
-      "upgrade_description": null,
+      "upgrade": {
+        "cards": "+1"
+      },
+      "upgrade_description": "消耗你手牌中的所有悲伤。\n每如此消耗一张牌，抽2张牌。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌乐观（fool，稀有，技能，费用1）：消耗你手牌中的所有悲伤。\n每如此消耗一张牌，抽1张牌。，关键词：消耗"
+      "embed_text": "卡牌乐观（fool，稀有，技能，费用1）：消耗你手牌中的所有悲伤。\n每如此消耗一张牌，抽1张牌。，升级后：消耗你手牌中的所有悲伤。\n每如此消耗一张牌，抽2张牌。"
     },
     {
       "id": "ORBIT",
@@ -20400,7 +20400,7 @@
     {
       "id": "SCULPTING_STRIKE",
       "name": "雕琢打击",
-      "description": "造成9点伤害。\n为一张手牌添加虚无。",
+      "description": "造成9点伤害。\n为1张手牌添加虚无。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -20424,15 +20424,17 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Damage": 9
+        "Damage": 9,
+        "Cards": 1
       },
       "upgrade": {
-        "damage": "+3"
+        "damage": "+3",
+        "cards": "+1"
       },
-      "upgrade_description": "造成12点伤害。\n为一张手牌添加虚无。",
+      "upgrade_description": "造成12点伤害。\n为2张手牌添加虚无。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌雕琢打击（necrobinder，普通，攻击，费用1）：造成9点伤害。\n为一张手牌添加虚无。，伤害9，标签：Strike，升级后：造成12点伤害。\n为一张手牌添加虚无。"
+      "embed_text": "卡牌雕琢打击（necrobinder，普通，攻击，费用1）：造成9点伤害。\n为1张手牌添加虚无。，伤害9，标签：Strike，升级后：造成12点伤害。\n为2张手牌添加虚无。"
     },
     {
       "id": "SEANCE",
@@ -21290,7 +21292,7 @@
     {
       "id": "SHOW_OFF",
       "name": "炫技",
-      "description": "获得5点瞄准。\n如果本回合有非爪牙敌人死亡，则这张牌的瞄准永久增加2点。",
+      "description": "获得5点瞄准。\n如果你的下一次射击杀死一名敌人，则这张牌的瞄准永久增加3点。",
       "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -21317,8 +21319,8 @@
       "spawns_cards": null,
       "vars": {
         "BaseAim": 5,
-        "ShowOffPower": 2,
-        "ShowOff": 2,
+        "ShowOffPower": 3,
+        "ShowOff": 3,
         "AimPower": 5,
         "Aim": 5,
         "baseAim": 5
@@ -21326,7 +21328,7 @@
       "upgrade": {
         "showoffpower": "+1"
       },
-      "upgrade_description": "获得5点瞄准。\n如果本回合有非爪牙敌人死亡，则这张牌的瞄准永久增加3点。",
+      "upgrade_description": "获得5点瞄准。\n如果你的下一次射击杀死一名敌人，则这张牌的瞄准永久增加4点。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -21338,11 +21340,11 @@
         {
           "id": null,
           "name": null,
-          "amount": 2,
+          "amount": 3,
           "target": null
         }
       ],
-      "embed_text": "卡牌炫技（fool，稀有，技能，费用0）：获得5点瞄准。\n如果本回合有非爪牙敌人死亡，则这张牌的瞄准永久增加2点。，关键词：消耗，升级后：获得5点瞄准。\n如果本回合有非爪牙敌人死亡，则这张牌的瞄准永久增加3点。"
+      "embed_text": "卡牌炫技（fool，稀有，技能，费用0）：获得5点瞄准。\n如果你的下一次射击杀死一名敌人，则这张牌的瞄准永久增加3点。，关键词：消耗，升级后：获得5点瞄准。\n如果你的下一次射击杀死一名敌人，则这张牌的瞄准永久增加4点。"
     },
     {
       "id": "SHROUD",
@@ -21549,7 +21551,7 @@
       "id": "SIMPLETON",
       "name": "傻瓜",
       "description": "在你的回合结束时，打出你手牌中耗能最低的牌。",
-      "cost": 2,
+      "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -21586,7 +21588,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌傻瓜（fool，稀有，能力，费用2）：在你的回合结束时，打出你手牌中耗能最低的牌。，升级后：在你的回合结束时，打出你手牌中耗能最低的2张牌。"
+      "embed_text": "卡牌傻瓜（fool，稀有，能力，费用1）：在你的回合结束时，打出你手牌中耗能最低的牌。，升级后：在你的回合结束时，打出你手牌中耗能最低的2张牌。"
     },
     {
       "id": "SKEWER",
@@ -22074,7 +22076,7 @@
     {
       "id": "SONG_PATH",
       "name": "歌之道",
-      "description": "每当你获得啾 旋律时，获得4点格挡。",
+      "description": "每当你获得“啾”旋律时，获得4点格挡。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -22102,7 +22104,7 @@
       "upgrade": {
         "songpathpower": "+2"
       },
-      "upgrade_description": "每当你获得啾 旋律时，获得6点格挡。",
+      "upgrade_description": "每当你获得“啾”旋律时，获得6点格挡。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -22112,7 +22114,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌歌之道（fool，罕见，能力，费用1）：每当你获得啾 旋律时，获得4点格挡。，升级后：每当你获得啾 旋律时，获得6点格挡。"
+      "embed_text": "卡牌歌之道（fool，罕见，能力，费用1）：每当你获得“啾”旋律时，获得4点格挡。，升级后：每当你获得“啾”旋律时，获得6点格挡。"
     },
     {
       "id": "SOOT",
@@ -22348,8 +22350,8 @@
     {
       "id": "SOW",
       "name": "播种",
-      "description": "对所有敌人造成8点伤害。",
-      "cost": 1,
+      "description": "对所有敌人造成12点伤害。",
+      "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -22359,7 +22361,7 @@
       "rarity_key": "Common",
       "color": "necrobinder",
       "target": "AllEnemies",
-      "damage": 8,
+      "damage": 12,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -22374,15 +22376,15 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 8
+        "Damage": 12
       },
       "upgrade": {
-        "damage": "+3"
+        "damage": "+4"
       },
-      "upgrade_description": "对所有敌人造成11点伤害。",
+      "upgrade_description": "对所有敌人造成16点伤害。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌播种（necrobinder，普通，攻击，费用1）：对所有敌人造成8点伤害。，伤害8，关键词：保留，升级后：对所有敌人造成11点伤害。"
+      "embed_text": "卡牌播种（necrobinder，普通，攻击，费用2）：对所有敌人造成12点伤害。，伤害12，关键词：保留，升级后：对所有敌人造成16点伤害。"
     },
     {
       "id": "SPECTRUM_SHIFT",
@@ -22952,39 +22954,42 @@
     {
       "id": "STEADY_CADENCE",
       "name": "平稳韵律",
-      "description": "造成10点伤害。\n抽你的旋律种类数张牌。",
-      "cost": 1,
+      "description": "抽你的旋律种类数张牌。\n失去所有旋律。",
+      "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
-      "type": "攻击",
-      "type_key": "Attack",
+      "type": "技能",
+      "type_key": "Skill",
       "rarity": "罕见",
       "rarity_key": "Uncommon",
       "color": "fool",
-      "target": "AnyEnemy",
-      "damage": 10,
+      "target": "Self",
+      "damage": null,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
       "energy_gain": null,
       "hp_loss": null,
-      "keywords": null,
-      "keywords_key": null,
+      "keywords": [
+        "消耗"
+      ],
+      "keywords_key": [
+        "Exhaust"
+      ],
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Damage": 10,
         "CalculationBase": 0,
         "CalculationExtra": 1
       },
       "upgrade": {
-        "damage": "+3"
+        "remove_exhaust": 1
       },
-      "upgrade_description": "造成13点伤害。\n抽你的旋律种类数张牌。",
+      "upgrade_description": null,
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌平稳韵律（fool，罕见，攻击，费用1）：造成10点伤害。\n抽你的旋律种类数张牌。，伤害10，升级后：造成13点伤害。\n抽你的旋律种类数张牌。"
+      "embed_text": "卡牌平稳韵律（fool，罕见，技能，费用0）：抽你的旋律种类数张牌。\n失去所有旋律。，关键词：消耗"
     },
     {
       "id": "STOKE",
@@ -25575,7 +25580,7 @@
     {
       "id": "TIMBER",
       "name": "大树将倾",
-      "description": "造成20点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成30点伤害。",
+      "description": "造成22点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成30点伤害。",
       "cost": 3,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -25586,7 +25591,7 @@
       "rarity_key": "Uncommon",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 20,
+      "damage": 22,
       "block": null,
       "hit_count": null,
       "cards_draw": null,
@@ -25598,16 +25603,16 @@
       "spawns_cards": null,
       "vars": {
         "OnKillDamage": 30,
-        "Damage": 20
+        "Damage": 22
       },
       "upgrade": {
         "damage": "+5",
         "onkilldamage": "+5"
       },
-      "upgrade_description": "造成25点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成35点伤害。",
+      "upgrade_description": "造成27点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成35点伤害。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌大树将倾（fool，罕见，攻击，费用3）：造成20点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成30点伤害。，伤害20，升级后：造成25点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成35点伤害。"
+      "embed_text": "卡牌大树将倾（fool，罕见，攻击，费用3）：造成22点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成30点伤害。，伤害22，升级后：造成27点伤害。\n如果这张牌杀死一个敌人，则对所有敌人造成35点伤害。"
     },
     {
       "id": "TIMES_UP",
@@ -25907,7 +25912,7 @@
     {
       "id": "TRICK_SHOT",
       "name": "花样射击",
-      "description": "发射一支箭矢造成12点伤害并抽2张牌。",
+      "description": "发射一支箭矢造成13点伤害并抽2张牌。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -25918,7 +25923,7 @@
       "rarity_key": "Uncommon",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 12,
+      "damage": 13,
       "block": null,
       "hit_count": null,
       "cards_draw": 2,
@@ -25931,17 +25936,17 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Damage": 12,
+        "Damage": 13,
         "Cards": 2
       },
       "upgrade": {
         "damage": "+2",
         "cards": "+1"
       },
-      "upgrade_description": "发射一支箭矢造成14点伤害并抽3张牌。",
+      "upgrade_description": "发射一支箭矢造成15点伤害并抽3张牌。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌花样射击（fool，罕见，攻击，费用1）：发射一支箭矢造成12点伤害并抽2张牌。，伤害12，标签：Shoot，升级后：发射一支箭矢造成14点伤害并抽3张牌。"
+      "embed_text": "卡牌花样射击（fool，罕见，攻击，费用1）：发射一支箭矢造成13点伤害并抽2张牌。，伤害13，标签：Shoot，升级后：发射一支箭矢造成15点伤害并抽3张牌。"
     },
     {
       "id": "TRUE_GRIT",
@@ -25981,8 +25986,8 @@
     {
       "id": "TUNE",
       "name": "调音",
-      "description": "每当你获得叽 旋律时，升级你手牌中的随机一张牌。",
-      "cost": 1,
+      "description": "每当你获得“叽”旋律时，获得8点瞄准。",
+      "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -26003,15 +26008,23 @@
       "tags": null,
       "spawns_cards": null,
       "vars": {
-        "Cards": 1
+        "TunePower": 8,
+        "Tune": 8
       },
       "upgrade": {
-        "cards": "+1"
+        "tunepower": "+3"
       },
-      "upgrade_description": "每当你获得叽 旋律时，升级你手牌中的随机2张牌。",
+      "upgrade_description": "每当你获得“叽”旋律时，获得11点瞄准。",
       "type_variants": null,
-      "powers_applied": null,
-      "embed_text": "卡牌调音（fool，罕见，能力，费用1）：每当你获得叽 旋律时，升级你手牌中的随机一张牌。，升级后：每当你获得叽 旋律时，升级你手牌中的随机2张牌。"
+      "powers_applied": [
+        {
+          "id": null,
+          "name": null,
+          "amount": 8,
+          "target": null
+        }
+      ],
+      "embed_text": "卡牌调音（fool，罕见，能力，费用2）：每当你获得“叽”旋律时，获得8点瞄准。，升级后：每当你获得“叽”旋律时，获得11点瞄准。"
     },
     {
       "id": "TURBO",
@@ -26086,7 +26099,7 @@
     {
       "id": "TWIN_SHOT",
       "name": "双重射击",
-      "description": "发射一支箭矢造成7点伤害两次。",
+      "description": "发射一支箭矢造成8点伤害两次。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -26097,7 +26110,7 @@
       "rarity_key": "Common",
       "color": "fool",
       "target": "AnyEnemy",
-      "damage": 7,
+      "damage": 8,
       "block": null,
       "hit_count": 2,
       "cards_draw": null,
@@ -26110,16 +26123,16 @@
       ],
       "spawns_cards": null,
       "vars": {
-        "Damage": 7,
+        "Damage": 8,
         "HitCount": 2
       },
       "upgrade": {
         "damage": "+3"
       },
-      "upgrade_description": "发射一支箭矢造成10点伤害两次。",
+      "upgrade_description": "发射一支箭矢造成11点伤害两次。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌双重射击（fool，普通，攻击，费用1）：发射一支箭矢造成7点伤害两次。，伤害7，攻击次数2，标签：Shoot，升级后：发射一支箭矢造成10点伤害两次。"
+      "embed_text": "卡牌双重射击（fool，普通，攻击，费用1）：发射一支箭矢造成8点伤害两次。，伤害8，攻击次数2，标签：Shoot，升级后：发射一支箭矢造成11点伤害两次。"
     },
     {
       "id": "TWIN_STRIKE",
@@ -26748,8 +26761,8 @@
     {
       "id": "VIOLENT_CHORD",
       "name": "暴力和弦",
-      "description": "每当你获得哇 旋律时，对所有敌人造成7点伤害。",
-      "cost": 1,
+      "description": "每当你获得“哇”旋律时，对一名随机敌人造成7点伤害。",
+      "cost": 0,
       "is_x_cost": null,
       "is_x_star_cost": null,
       "star_cost": null,
@@ -26776,7 +26789,7 @@
       "upgrade": {
         "violentchordpower": "+2"
       },
-      "upgrade_description": "每当你获得哇 旋律时，对所有敌人造成9点伤害。",
+      "upgrade_description": "每当你获得“哇”旋律时，对一名随机敌人造成9点伤害。",
       "type_variants": null,
       "powers_applied": [
         {
@@ -26786,7 +26799,7 @@
           "target": null
         }
       ],
-      "embed_text": "卡牌暴力和弦（fool，罕见，能力，费用1）：每当你获得哇 旋律时，对所有敌人造成7点伤害。，升级后：每当你获得哇 旋律时，对所有敌人造成9点伤害。"
+      "embed_text": "卡牌暴力和弦（fool，罕见，能力，费用0）：每当你获得“哇”旋律时，对一名随机敌人造成7点伤害。，升级后：每当你获得“哇”旋律时，对一名随机敌人造成9点伤害。"
     },
     {
       "id": "VITRIOL",
@@ -26998,7 +27011,7 @@
     {
       "id": "WAH_BLAST",
       "name": "哇 爆破",
-      "description": "对所有敌人造成14点伤害。\n如果你拥有啾 旋律或叽 旋律，则命中两次。",
+      "description": "对所有敌人造成14点伤害。\n如果你拥有“啾”或“叽”旋律，则命中两次。",
       "cost": 2,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -27027,10 +27040,10 @@
       "upgrade": {
         "damage": "+4"
       },
-      "upgrade_description": "对所有敌人造成18点伤害。\n如果你拥有啾 旋律或叽 旋律，则命中两次。",
+      "upgrade_description": "对所有敌人造成18点伤害。\n如果你拥有“啾”或“叽”旋律，则命中两次。",
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌哇 爆破（fool，罕见，攻击，费用2）：对所有敌人造成14点伤害。\n如果你拥有啾 旋律或叽 旋律，则命中两次。，伤害14，标签：Wah，升级后：对所有敌人造成18点伤害。\n如果你拥有啾 旋律或叽 旋律，则命中两次。"
+      "embed_text": "卡牌哇 爆破（fool，罕见，攻击，费用2）：对所有敌人造成14点伤害。\n如果你拥有“啾”或“叽”旋律，则命中两次。，伤害14，标签：Wah，升级后：对所有敌人造成18点伤害。\n如果你拥有“啾”或“叽”旋律，则命中两次。"
     },
     {
       "id": "WAH_CHO",
@@ -27888,7 +27901,7 @@
     {
       "id": "YAH",
       "name": "呀！",
-      "description": "你每回合第一次让箭矢松脱时，获得。",
+      "description": "每次你让箭矢松脱时，获得1点能量。",
       "cost": 1,
       "is_x_cost": null,
       "is_x_star_cost": null,
@@ -27913,12 +27926,12 @@
         "Energy": 1
       },
       "upgrade": {
-        "energy": "+1"
+        "cost": 0
       },
-      "upgrade_description": "你每回合第一次让箭矢松脱时，获得。",
+      "upgrade_description": null,
       "type_variants": null,
       "powers_applied": null,
-      "embed_text": "卡牌呀！（fool，稀有，能力，费用1）：你每回合第一次让箭矢松脱时，获得。，升级后：你每回合第一次让箭矢松脱时，获得。"
+      "embed_text": "卡牌呀！（fool，稀有，能力，费用1）：每次你让箭矢松脱时，获得1点能量。"
     },
     {
       "id": "YOGA",
@@ -53859,13 +53872,13 @@
     {
       "id": "COMPOST",
       "name": "堆肥",
-      "description": "每当有敌人死亡时，所有玩家获得。",
-      "description_raw": "每当有敌人死亡时，所有玩家获得{Amount:energyIcons()}。",
+      "description": "每当有生物死亡时，所有玩家获得能量。",
+      "description_raw": "每当有生物死亡时，所有玩家获得{Amount:energyIcons()}。",
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/compost_power.webp",
-      "embed_text": "powers 堆肥：每当有敌人死亡时，所有玩家获得。"
+      "embed_text": "powers 堆肥：每当有生物死亡时，所有玩家获得能量。"
     },
     {
       "id": "CONCOCT",
@@ -53881,13 +53894,13 @@
     {
       "id": "CONDUCTORS_BATON",
       "name": "指挥棒",
-      "description": "Receive 25% less attack damage until your next turn.",
-      "description_raw": "Receive [blue]{DamageDecrease:percentLess()}%[/blue] less attack damage until your next turn.",
+      "description": "在你的下个回合开始前，受到的攻击伤害减少25%。",
+      "description_raw": "在你的下个回合开始前，受到的攻击伤害减少[blue]{DamageDecrease:percentLess()}%[/blue]。",
       "type": "Buff",
       "stack_type": "Single",
       "allow_negative": null,
       "image_url": null,
-      "embed_text": "powers 指挥棒：Receive 25% less attack damage until your next turn."
+      "embed_text": "powers 指挥棒：在你的下个回合开始前，受到的攻击伤害减少25%。"
     },
     {
       "id": "CONFUSED",
@@ -54222,13 +54235,13 @@
     {
       "id": "DISLIKE_YOU",
       "name": "不喜欢你",
-      "description": "这名敌人在本回合中从射击中受到的伤害增加50%。",
+      "description": "这名敌人从下一次射击中受到的伤害增加50%。",
       "description_raw": null,
       "type": "Debuff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/dislike_you_power.webp",
-      "embed_text": "powers 不喜欢你：这名敌人在本回合中从射击中受到的伤害增加50%。"
+      "embed_text": "powers 不喜欢你：这名敌人从下一次射击中受到的伤害增加50%。"
     },
     {
       "id": "DOOM",
@@ -55080,13 +55093,13 @@
     {
       "id": "KI_VERSE",
       "name": "叽 诗句",
-      "description": "本回合你打出的下一张“哇”或“啾”牌会被额外打出一次。",
+      "description": "你打出的下一张“哇”或“啾”牌会被额外打出一次。",
       "description_raw": null,
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": null,
-      "embed_text": "powers 叽 诗句：本回合你打出的下一张“哇”或“啾”牌会被额外打出一次。"
+      "embed_text": "powers 叽 诗句：你打出的下一张“哇”或“啾”牌会被额外打出一次。"
     },
     {
       "id": "KNOCKDOWN",
@@ -55168,13 +55181,13 @@
     {
       "id": "LULLABY",
       "name": "摇篮曲",
-      "description": "当你获得所有旋律时，获得20点格挡。",
+      "description": "当你获得所有旋律时，获得16点格挡。",
       "description_raw": null,
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/lullaby_power.webp",
-      "embed_text": "powers 摇篮曲：当你获得所有旋律时，获得20点格挡。"
+      "embed_text": "powers 摇篮曲：当你获得所有旋律时，获得16点格挡。"
     },
     {
       "id": "MACHINE_LEARNING",
@@ -55938,13 +55951,13 @@
     {
       "id": "SHOW_OFF",
       "name": "炫技",
-      "description": "如果本回合有非爪牙敌人死亡，则永久将这张炫技牌的瞄准增加点。",
-      "description_raw": "如果本回合有非爪牙敌人死亡，则永久将这张[gold]炫技[/gold]牌的[gold]瞄准[/gold]增加[blue]{Amount}[/blue]点。",
+      "description": "如果你的下一次射击杀死一名敌人，则永久将这张炫技牌的瞄准增加等同于层数的点数。",
+      "description_raw": "如果你的下一次[gold]射击[/gold]杀死一名敌人，则永久将这张[gold]炫技[/gold]牌的[gold]瞄准[/gold]增加[blue]{Amount}[/blue]点。",
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": null,
-      "embed_text": "powers 炫技：如果本回合有非爪牙敌人死亡，则永久将这张炫技牌的瞄准增加点。"
+      "embed_text": "powers 炫技：如果你的下一次射击杀死一名敌人，则永久将这张炫技牌的瞄准增加等同于层数的点数。"
     },
     {
       "id": "SHRIEK",
@@ -56125,13 +56138,13 @@
     {
       "id": "SONG_PATH",
       "name": "歌之道",
-      "description": "每当你获得啾 旋律时，获得5点格挡。",
+      "description": "每当你获得“啾”旋律时，获得4点格挡。",
       "description_raw": null,
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/song_path_power.webp",
-      "embed_text": "powers 歌之道：每当你获得啾 旋律时，获得5点格挡。"
+      "embed_text": "powers 歌之道：每当你获得“啾”旋律时，获得4点格挡。"
     },
     {
       "id": "SOULBOUND",
@@ -56312,13 +56325,13 @@
     {
       "id": "SUCK",
       "name": "吮吸",
-      "description": "This creature每次造成未被格挡的伤害时，都会获得点力量。",
-      "description_raw": "[gold]{OwnerName}[/gold]每次造成未被格挡的伤害时，都会获得[blue]{Amount}[/blue]点[gold]力量[/gold]。",
+      "description": "这个生物每次对一名玩家造成未被格挡的伤害时，都会获得1点力量。",
+      "description_raw": "[gold]{OwnerName}[/gold]每次对一名玩家造成未被格挡的伤害时，都会获得[blue]{Amount}[/blue]点[gold]力量[/gold]。",
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/suck_power.webp",
-      "embed_text": "powers 吮吸：This creature每次造成未被格挡的伤害时，都会获得点力量。"
+      "embed_text": "powers 吮吸：这个生物每次对一名玩家造成未被格挡的伤害时，都会获得1点力量。"
     },
     {
       "id": "SUMMON_NEXT_TURN",
@@ -56576,13 +56589,13 @@
     {
       "id": "TUNE",
       "name": "调音",
-      "description": "每当你获得叽 旋律时，升级你手牌中的随机一张牌。",
+      "description": "每当你获得“叽”旋律时，获得8点瞄准。",
       "description_raw": null,
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/tune_power.webp",
-      "embed_text": "powers 调音：每当你获得叽 旋律时，升级你手牌中的随机一张牌。"
+      "embed_text": "powers 调音：每当你获得“叽”旋律时，获得8点瞄准。"
     },
     {
       "id": "TYRANNY",
@@ -56653,13 +56666,13 @@
     {
       "id": "VIOLENT_CHORD",
       "name": "暴力和弦",
-      "description": "每当你获得哇 旋律时，对所有敌人造成9点伤害。",
+      "description": "每当你获得“哇”旋律时，对一名随机敌人造成7点伤害。",
       "description_raw": null,
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/violent_chord_power.webp",
-      "embed_text": "powers 暴力和弦：每当你获得哇 旋律时，对所有敌人造成9点伤害。"
+      "embed_text": "powers 暴力和弦：每当你获得“哇”旋律时，对一名随机敌人造成7点伤害。"
     },
     {
       "id": "VITAL_SPARK",
@@ -56763,13 +56776,13 @@
     {
       "id": "YAH",
       "name": "呀！",
-      "description": "每回合你第一次让箭矢松脱时，获得。",
-      "description_raw": "每回合你第一次让[gold]箭矢[/gold][gold]松脱[/gold]时，获得{Amount:energyIcons()}。",
+      "description": "每次你让箭矢松脱时，获得1点能量。",
+      "description_raw": "每次你让[gold]箭矢[/gold][gold]松脱[/gold]时，获得{Amount:energyIcons()}。",
       "type": "Buff",
       "stack_type": "Counter",
       "allow_negative": null,
       "image_url": "/static/images/beta/v0.113.1/powers/yah_power.webp",
-      "embed_text": "powers 呀！：每回合你第一次让箭矢松脱时，获得。"
+      "embed_text": "powers 呀！：每次你让箭矢松脱时，获得1点能量。"
     },
     {
       "id": "YOU_ARE_MINE",
@@ -57917,7 +57930,7 @@
     "base_url": "https://spire-codex.com/api",
     "language": "zhs",
     "entity_channel": "beta",
-    "game_version": "0.114.0",
+    "game_version": "0.115.0",
     "unversioned_endpoints": [
       "mechanics/constants",
       "merchant/config"

@@ -46,16 +46,16 @@ class CompatibilityManifestTests(unittest.TestCase):
     def setUp(self):
         self.manifest = load_compatibility_manifest(MANIFEST_PATH)
 
-    def test_checked_in_manifest_identifies_01140_test_candidate(self):
+    def test_checked_in_manifest_identifies_01150_test_candidate(self):
         # Build identity permits local acceptance testing; it is not live evidence.
-        self.assertEqual(self.manifest.game.version, "0.114.0")
+        self.assertEqual(self.manifest.game.version, "0.115.0")
         self.assertEqual(
             self.manifest.release_fingerprint,
             compute_release_fingerprint(self.manifest),
         )
         self.assertEqual(
             self.manifest.game.sts2_dll_sha256,
-            "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
+            "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0",
         )
         self.assertEqual(self.manifest.status, "enabled")
         self.assertTrue(self.manifest.is_enabled)
@@ -577,7 +577,7 @@ class LiveCompatibilityGateTests(unittest.TestCase):
     def tearDown(self):
         self.tempdir.cleanup()
 
-    def _event(self, *, game_version: str | None = "0.114.0") -> dict:
+    def _event(self, *, game_version: str | None = "0.115.0") -> dict:
         event = json.loads(
             (ROOT / "protocol" / "state-event.example.json").read_text(
                 encoding="utf-8"

@@ -69,7 +69,7 @@ EFFECT_KEYS = frozenset({
     "unblockable",
     # State-dependent amounts (see ``_Engine._resolve``); *_text keeps the
     # reviewer's wording of the same rule.
-    "scale", "hits_scale", "count_scale", "condition", "amount_text", "hits_text",
+    "scale", "hits_scale", "count_scale", "times_scale", "condition", "amount_text", "hits_text",
     # Timing notes that do not change per-turn expectations.
     "deferred_to", "timing",
 })
@@ -89,7 +89,7 @@ SCALE_SOURCES = frozenset({
     "other_osty_attack_cards", "times_drawn_this_combat", "star_cost_cards", "x_value",
     "enemies_killed_by_this_card", "energy_after_cost", "own_exhausted_damage",
     # Fool melodies.
-    "melodies_this_turn", "melody_cards_in_combat", "cho_or_ki_cards_in_combat",
+    "melodies_this_turn", "melodies_held", "melody_cards_in_combat", "cho_or_ki_cards_in_combat",
     # From the previous pass at an average moment (see ``_estimate``).
     "cards_drawn_this_combat", "draw_pile", "target_debuff_types", "discards_this_turn",
     "hand_space", "enemy_count", "orbs_channeled_this_combat", "lightning_channeled_this_combat",
@@ -100,7 +100,7 @@ EFFECT_CONDITIONS = frozenset({
     "target_has_power", "exhaust_pile_at_least", "lost_hp_this_turn",
     "card_exhausted_this_turn", "target_alive", "osty_alive",
     "target_impaled", "target_impaled_at_play_start", "has_arrow", "shot_succeeded",
-    "melody_played_this_turn", "melodies_this_turn_at_least",
+    "melody_played_this_turn", "any_melody_held", "melodies_this_turn_at_least",
     "target_intends_attack", "draw_pile_empty",
 })
 NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "aim_multiplier_upgrade", "times")
@@ -117,7 +117,10 @@ NOT_UPGRADABLE_TYPES = frozenset({"Status", "Curse", "Quest"})
 # Piles an in-fight upgrade picks from; ``all_combat`` is every pile.
 UPGRADE_SCOPES = frozenset({"hand", "draw", "discard", "all_combat"})
 # A value written as text needs its structured scale to be counted in full.
-VALUE_TEXT_KEYS = {"amount_text": "scale", "hits_text": "hits_scale", "count_text": "count_scale"}
+VALUE_TEXT_KEYS = {
+    "amount_text": "scale", "hits_text": "hits_scale",
+    "count_text": "count_scale", "times_text": "times_scale",
+}
 # Effects that only ever act on the card's owner.
 SELF_ONLY_EFFECTS = frozenset({"block", "draw", "energy", "heal", "hp_loss"})
 POWER_EFFECT_KEYS = frozenset({"kind", "power", "amount", "upgrade", "target"})
@@ -143,7 +146,8 @@ SUPPORTED_CONDITIONS = frozenset({
     # Always true for an attack that has a dealer.
     "has_dealer", "attacker_exists",
     # Fool melody and arrow trigger conditions.
-    "melodies_played_this_turn", "target_impaled",
+    "melodies_played_this_turn", "all_melodies_completion", "exclude_complete_at_application",
+    "target_impaled",
 })
 MECHANIC_KEYS = frozenset({
     "when", "filter", "every", "counter", "limit", "condition", "effect",
@@ -184,7 +188,7 @@ ATTACK_FILTER_KEYS = frozenset({
 })
 MELODY_TAGS = ("Wah", "Cho", "Ki")
 COUNTERS = frozenset({None, "turn", "combat", "run"})
-LIMITS = frozenset({None, "once_per_turn", "once_per_combat"})
+LIMITS = frozenset({None, "once_per_turn", "once_per_combat", "once_per_melody_reset_index"})
 # Generated cards: a named card sent to a pile. Pools, chosen copies and
 # dynamic counts stay gaps until their distribution is modeled.
 ADD_CARD_KEYS = frozenset({
@@ -449,6 +453,23 @@ def effect_unsupported(effect: object) -> Optional[str]:
         scale = effect.get(key)
         if scale is not None and (not isinstance(scale, Mapping) or scale.get("per") not in SCALE_SOURCES):
             return f"{key}:unsupported"
+    times_scale = effect.get("times_scale")
+    if times_scale is not None:
+        if (
+            kind != "block"
+            or not isinstance(times_scale, Mapping)
+            or set(times_scale) - {"per", "base", "factor", "min"}
+            or times_scale.get("per") not in SCALE_SOURCES
+            or isinstance(times_scale.get("base", 0), bool)
+            or not isinstance(times_scale.get("base", 0), (int, float))
+            or isinstance(times_scale.get("factor", 1), bool)
+            or not isinstance(times_scale.get("factor", 1), (int, float))
+            or ("min" in times_scale and (
+                isinstance(times_scale["min"], bool)
+                or not isinstance(times_scale["min"], (int, float))
+            ))
+        ):
+            return "times_scale:unsupported"
     for condition in (
         effect.get("condition") or {},
         (effect.get("hits_scale") or {}).get("condition") or {},
@@ -459,7 +480,7 @@ def effect_unsupported(effect: object) -> Optional[str]:
                 return f"condition:{key}"
             if key == "target_has_power" and value not in {"Vulnerable", "Weak"}:
                 return f"condition:{key}:{value}"
-            if key == "melody_played_this_turn":
+            if key in {"melody_played_this_turn", "any_melody_held"}:
                 tags = value if isinstance(value, list) else [value]
                 if not tags or any(t not in MELODY_TAGS for t in tags):
                     return f"condition:{key}"
@@ -713,7 +734,7 @@ def _filter_unsupported(
         return "filter:invalid"
     allowed = (CARD_FILTER_KEYS if card_filter_allowed else frozenset()) | {"fight_kind"}
     if first_of_tag_allowed:
-        allowed = allowed | {"first_of_tag_this_turn"}
+        allowed = allowed | {"first_of_tag_this_turn", "first_of_tag_since_melody_reset"}
     if attack_filter_allowed:
         allowed = allowed | ATTACK_FILTER_KEYS
         if flt.get("dealer") not in {None, "owner", "owner_or_owner_pet"}:
@@ -730,6 +751,8 @@ def _filter_unsupported(
     if first_of_tag_allowed:
         if flt.get("first_of_tag_this_turn") not in {None, True}:
             return "filter:first_of_tag_this_turn"
+        if flt.get("first_of_tag_since_melody_reset") not in {None, True}:
+            return "filter:first_of_tag_since_melody_reset"
     for key, value in flt.items():
         if key not in allowed:
             return f"filter:{key}"
@@ -840,8 +863,10 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
         return f"counter:{mechanic.get('counter')}"
     if mechanic.get("limit") not in LIMITS:
         return f"limit:{mechanic.get('limit')}"
-    for key in (mechanic.get("condition") or {}):
+    for key, value in (mechanic.get("condition") or {}).items():
         if key not in SUPPORTED_CONDITIONS:
+            return f"condition:{key}"
+        if key in {"all_melodies_completion", "exclude_complete_at_application"} and value is not True:
             return f"condition:{key}"
     effect = mechanic.get("effect")
     if isinstance(effect, Mapping) and effect.get("kind") in {"exhaust_other", "discard"} and effect.get("filter"):
@@ -849,7 +874,7 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
         # filtered pick from hand would count as always finding a card.
         return "effect_filter:mechanic"
     if isinstance(effect, Mapping):
-        for dynamic_key in ("scale", "hits_scale", "count_scale", "multiply_if", "condition", "amount_from"):
+        for dynamic_key in ("scale", "hits_scale", "count_scale", "times_scale", "multiply_if", "condition", "amount_from"):
             if effect.get(dynamic_key):
                 return f"effect_{dynamic_key}:mechanic"
     return effect_unsupported(effect) or effect_text_only(effect)
@@ -898,12 +923,13 @@ def _cost_rule(modifier: object) -> Optional[tuple]:
     if (m.get("duration") == "until_played" and isinstance(m.get("amount"), (int, float))
             and per.startswith("Status card generated")):
         return ("per_status_generated", float(m["amount"]))
-    if isinstance(add, (int, float)) and m.get("when") == "in_combat" and per == "melodies_this_turn":
+    if isinstance(add, (int, float)) and m.get("when") == "in_combat" and per in {"melodies_this_turn", "melodies_held"}:
         return ("per_melodies_this_turn", float(add))
     cond = m.get("condition")
     if (isinstance(add, (int, float)) and m.get("when") == "in_combat"
-            and isinstance(cond, Mapping) and set(cond) == {"melody_played_this_turn"}):
-        raw_tags = cond["melody_played_this_turn"]
+            and isinstance(cond, Mapping) and len(cond) == 1
+            and set(cond) <= {"melody_played_this_turn", "any_melody_held"}):
+        raw_tags = next(iter(cond.values()))
         tags = tuple(raw_tags if isinstance(raw_tags, list) else [raw_tags])
         if tags and all(t in MELODY_TAGS for t in tags):
             return ("if_melody_played_this_turn", float(add), tags)
@@ -1517,7 +1543,7 @@ def _triggers_per_turn(mechanic: Mapping, rate: float, turns: float) -> float:
 
     every = max(1, int(mechanic.get("every") or 1))
     limit = mechanic.get("limit")
-    if limit == "once_per_turn":
+    if limit in {"once_per_turn", "once_per_melody_reset_index"}:
         return _poisson_at_least(rate, every)
     if limit == "once_per_combat":
         return _poisson_at_least(rate * turns, every) / turns
@@ -2766,7 +2792,7 @@ class _Engine:
                 chance *= self.impaled_prob
             elif key in {"has_arrow", "shot_succeeded"}:
                 chance *= self.arrow_avail
-            elif key == "melody_played_this_turn":
+            elif key in {"melody_played_this_turn", "any_melody_held"}:
                 tags = value if isinstance(value, list) else [value]
                 chance *= self._melody_any_prob(tags, card)
             elif key == "melodies_this_turn_at_least":
@@ -2796,7 +2822,7 @@ class _Engine:
 
         if (
             "scale" not in effect and "hits_scale" not in effect and "count_scale" not in effect
-            and "multiply_if" not in effect
+            and "times_scale" not in effect and "multiply_if" not in effect
             and "filter" not in effect and effect.get("kind") not in {"upgrade_cards", "top_deck", "tutor"}
             and not effect.get("condition") and card.card_id != "SOVEREIGN_BLADE"
         ):
@@ -2832,6 +2858,7 @@ class _Engine:
         estimates["times_drawn_this_combat"] = self.rates.get(id(card), rate) * self.situation.fight_turns / 2.0
         estimates["star_cost_cards"] = self.deck_counts["star_cost"]
         estimates["melodies_this_turn"] = self._melodies_for_card(card)
+        estimates["melodies_held"] = estimates["melodies_this_turn"]
         estimates["melody_cards_in_combat"] = self.deck_counts["melody_cards"]
         estimates["cho_or_ki_cards_in_combat"] = self.deck_counts["cho_or_ki_cards"]
         estimates["x_value"] = self.card_x.get(id(card), self.x_value)
@@ -2874,6 +2901,14 @@ class _Engine:
                 float(count_scale.get("base_upgrade") or 0.0) if card.upgraded else 0.0
             )
             resolved["count"] = base + estimates[count_scale["per"]]
+        times_scale = effect.get("times_scale")
+        if times_scale:
+            base = float(times_scale.get("base") or 0.0)
+            factor = float(times_scale["factor"]) if times_scale.get("factor") is not None else 1.0
+            value = estimates[times_scale["per"]]
+            if "min" in times_scale:
+                value = max(float(times_scale["min"]), value)
+            resolved["times"] = max(0.0, base + factor * value)
         return resolved, self._condition_chance(effect.get("condition") or {}, card)
 
     def _apply(
@@ -3092,6 +3127,21 @@ class _Engine:
                         target = f"osty_{target}"
                     setattr(totals, target, getattr(totals, target) + bonus)
 
+    def _block_times(self, effect: Mapping, card: CardProfile) -> float:
+        times_scale = effect.get("times_scale")
+        if times_scale:
+            base = float(times_scale.get("base") or 0.0)
+            factor = float(times_scale["factor"]) if times_scale.get("factor") is not None else 1.0
+            per = times_scale["per"]
+            if per in {"melodies_this_turn", "melodies_held"}:
+                value = self._melodies_for_card(card)
+            else:
+                value = self.estimates.get(per, 0.0)
+            if "min" in times_scale:
+                value = max(float(times_scale["min"]), value)
+            return max(0.0, base + factor * value)
+        return float(effect.get("times") or 1.0) if isinstance(effect.get("times"), (int, float)) else 1.0
+
     def _apply_block_modifiers(self, totals: _Totals, plays: Mapping[int, float]) -> None:
         turns = self.situation.fight_turns
         for modifier, weight in ((m, w) for m, w in self.modifiers if m["modifier"] == "block"):
@@ -3103,7 +3153,7 @@ class _Engine:
             ]
             gained = sum(
                 plays[id(c)] * float(e.get("amount") or 0.0)
-                * (float(e.get("times") or 1.0) if isinstance(e.get("times"), (int, float)) else 1.0)
+                * self._block_times(e, c)
                 * self._condition_chance(e.get("condition") or {}, c)
                 for c, e in matching
             )
@@ -3117,7 +3167,7 @@ class _Engine:
     def _block_plays(self, plays: Mapping[int, float]) -> float:
         return sum(
             plays[id(c)] * sum(
-                (float(e.get("times") or 1.0) if isinstance(e.get("times"), (int, float)) else 1.0)
+                self._block_times(e, c)
                 * self._condition_chance(e.get("condition") or {}, c)
                 for e in c.effects if e.get("kind") == "block"
             )
@@ -3137,7 +3187,7 @@ class _Engine:
                 plays[id(c)] for c in self.cards
                 if self._matches(c, flt, x_value)
             )
-            if flt.get("first_of_tag_this_turn"):
+            if flt.get("first_of_tag_this_turn") or flt.get("first_of_tag_since_melody_reset"):
                 return 1.0 - math.exp(-rate)
             return rate
         if when in {"arrow_shot", "arrow_impaled"}:
@@ -3249,11 +3299,16 @@ class _Engine:
                 tags = value if isinstance(value, list) else [value]
                 for tag in tags:
                     probability *= 1.0 - math.exp(-self.melody_plays.get(tag, 0.0))
+            elif key == "all_melodies_completion":
+                if value:
+                    for tag in MELODY_TAGS:
+                        probability *= 1.0 - math.exp(-self.melody_plays.get(tag, 0.0))
             elif key == "target_impaled":
                 probability *= self.impaled_prob
             # turn_at_least: handled by the schedule; unblocked_damage,
             # during_own_turn and caused_by_ethereal: what the event rate
-            # already measures; block_gained_above 0: every block event.
+            # already measures; block_gained_above 0: every block event;
+            # exclude_complete_at_application: steady-state turn probability.
         return probability
 
     def _apply_events(
@@ -3484,7 +3539,12 @@ class _Engine:
             totals.aim * (totals.arrow_aim_hits / self.arrow_shots)
             if totals.aim > 0.0 and self.arrow_shots > 0.0 else 0.0
         )
-        dislike_bonus = totals.arrow_damage * (totals.dislike_you / 100.0) if totals.dislike_you > 0.0 else 0.0
+        # DislikeYou (v0.115.0): next single-target powered arrow attack on the
+        # target takes +Amount% damage, then removes all stacks (until_triggered).
+        dislike_bonus = (
+            (totals.arrow_damage / self.arrow_shots) * (totals.dislike_you / 100.0)
+            if totals.dislike_you > 0.0 and self.arrow_shots > 0.0 else 0.0
+        )
         # Stretch: next powered block-gaining card only, once per block instance on that card.
         block_card_plays = sum(
             plays[id(c)] for c in self.cards if any(e.get("kind") == "block" for e in c.effects)

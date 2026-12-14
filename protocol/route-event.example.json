@@ -4,13 +4,13 @@
   "event_type": "route_choice",
   "emitted_at": "2026-07-14T08:01:00+00:00",
   "source": "sts2-guide-readonly-mod",
-  "game_version": "0.114.0",
+  "game_version": "0.115.0",
   "snapshot_kind": "complete",
   "state_revision": 4,
   "producer_id": "STS2GuideReadOnlyExporter",
-  "producer_version": "0.3.18",
-  "game_assembly_sha256": "ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d",
-  "release_fingerprint": "ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b",
+  "producer_version": "0.4.0",
+  "game_assembly_sha256": "395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0",
+  "release_fingerprint": "378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60",
   "guide_preferences": {
     "route_mode": "balanced"
   },

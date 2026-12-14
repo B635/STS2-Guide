@@ -246,9 +246,15 @@ class RunReviewTests(unittest.TestCase):
             RunReview(self.engine, multiplayer, "x")
 
     def test_shop_chosen_preserves_actual_purchase_when_buy_or_leave_agrees(self):
-        # 1791474137 F03-shop: engine recommends SOW, player only bought an unscored item.
-        unscored_shop = self.review.decision("F03-shop").record
-        self.assertEqual(unscored_shop["engine_top"], "card:1:SOW")
+        # In-memory clone of 1791474137 F03-shop with an offer the engine recommends
+        # buying (GRAVE_WARDEN replaces SOW, whose v0.115.0 cost change moved the
+        # unmodified fixture's top pick to leave), while the player only bought an
+        # unscored item: buy-or-leave agrees, chosen stays faithful to the purchase.
+        buy_run = copy.deepcopy(load_run(RUN))
+        buy_run["map_point_history"][0][2]["player_stats"][0]["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
+        buy_review = RunReview(self.engine, buy_run, "1791474137-buy")
+        unscored_shop = buy_review.decision("F03-shop").record
+        self.assertEqual(unscored_shop["engine_top"], "card:1:GRAVE_WARDEN")
         self.assertEqual(unscored_shop["bought"], [])
         self.assertGreater(unscored_shop["bought_unscored"], 0)
         self.assertEqual(unscored_shop["chosen"], "bought_unscored")
@@ -257,14 +263,17 @@ class RunReviewTests(unittest.TestCase):
         self.assertEqual(unscored_shop["tier"], 0)
         self.assertIsNone(unscored_shop["gap"])
 
-        # 1791820890 F03-shop: engine recommends leave, player bought an unscored item -> unjudged, faithful chosen.
-        other = review_file(self.engine, UNSCORED_SHOP_RUN)
-        f03 = other.decision("F03-shop").record
-        self.assertEqual(f03["engine_top"], "leave")
-        self.assertEqual(f03["chosen"], "bought_unscored")
-        self.assertIsNone(f03["buy_or_leave_agree"])
-        self.assertIsNone(f03["tier"])
-        self.assertEqual(f03["not_strict_because"], ["choice_not_scored"])
+        # Unmodified 1791474137 & 1791820890 F03-shop: engine recommends leave,
+        # player bought an unscored item -> unjudged, faithful chosen.
+        for review_obj in (self.review, review_file(self.engine, UNSCORED_SHOP_RUN)):
+            f03 = review_obj.decision("F03-shop").record
+            self.assertEqual(f03["engine_top"], "leave")
+            self.assertEqual(f03["bought"], [])
+            self.assertGreater(f03["bought_unscored"], 0)
+            self.assertEqual(f03["chosen"], "bought_unscored")
+            self.assertIsNone(f03["buy_or_leave_agree"])
+            self.assertIsNone(f03["tier"])
+            self.assertEqual(f03["not_strict_because"], ["choice_not_scored"])
 
     def test_catalog_card_restores_stars_and_energy_icons_for_base_and_upgrade(self):
         big_bang = self.engine.catalog.card("BIG_BANG")

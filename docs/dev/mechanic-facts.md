@@ -341,3 +341,8 @@
 - 尚无写法、暂写 `amount_text`：手牌中的悲伤张数（GROWTH，建议来源名 `sadness_in_hand`）、卡牌自身数值整局成长（SHOW_OFF，能力触发写 `grow_card_var`）。
 - 遗物与宠物能力补充修正（v0.113.1，暂不计分）：`attack_hit_count`（如 THUMBSCREW，对多段攻击增加攻击次数）、`damage_target_redirect`（如 WUPPYS_LOYALTY，把针对持有者的受加成攻击伤害重定向给宠物）。
 - 引擎暂不计分：箭的供应与回收、扎穿条件、悲伤、塔罗牌（报缺口）；计划先支持拉伸、瞄准、旋律，箭按“每回合最多按箭位数射击”的暂定规则估计（TASK-029 第 3 步之后）。
+- v0.115.0 补充词表（独立 IL 复核）：
+  - 效果 `lose_all_melodies`（`MelodyCmd.LoseAll`，清空当前持有旋律，如 `cards:STEADY_CADENCE`；引擎暂不计分，显式报缺口）。
+  - 时机 `creature_died`（任意生物死亡，不区分敌我，如 `powers:COMPOST`；引擎暂不计分）。
+  - 格挡重复次数缩放 `times_scale: {"per": 来源, "base": b, "factor": 1}`（如 `cards:HARMONIC_SHIELD` 循环执行 `1 + melodies_held` 次独立受加成 `GainBlock`；已接入引擎并与敏捷/拉伸同步缩放）。
+  - 旋律重置周期词表：`melodies_held`（自最近一次旋律清空后持有的不同旋律数，0–3）、`any_melody_held`（条件：持有指定旋律之一）、`first_of_tag_since_melody_reset`（筛选：本轮重置周期内首次打出该旋律标签）、`all_melodies_completion`（条件：凑齐全部 3 种旋律完成一轮）、`exclude_complete_at_application`（如 `powers:LULLABY` 在施加时若已凑齐则不立即触发）、`once_per_melody_reset_index`（每个旋律重置周期至多触发一次）。

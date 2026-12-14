@@ -1,6 +1,6 @@
 # STS2 Guide 当前实现状态
 
-> 更新时间：2026-12-12
+> 更新时间：2026-12-14
 >
 > 产品依据：[`product-spec.md`](product-spec.md)
 >
@@ -8,21 +8,39 @@
 
 ## 当前结论
 
-**当前候选 `0.3.18-alpha.0` / Mod `0.3.18` / 游戏 `v0.114.0`（`main` `dc64b75`，`sts2.dll` SHA-256 `ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d`）。** 兼容清单启用全部 7 类局内决策（`card_reward`、`route_choice`、`merchant`、`rest_site`、`neow_choice`、`event_choice`、`deck_edit`，含 67 瓶药水估值、37 个确定性问号事件 / 59 选项、托盘一键离线赛后复盘与可选 AI Coach），供候选包实机验收。
+**当前候选 `0.4.0-alpha.0` / Mod `0.4.0` / 游戏 `v0.115.0`（`sts2.dll` SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`）。** 兼容清单（[`packaging/compatibility.json`](../packaging/compatibility.json)）启用全部 7 类局内决策（`card_reward`、`route_choice`、`merchant`、`rest_site`、`neow_choice`、`event_choice`、`deck_edit`），策略包升级至 `extended-decision-policy-v12`（`card_reward:deck_fitness_3`、`route:mode_aware_risk_v4`、`merchant_deck_fitness_v8`、`campfire_structured_v7`、`neow_relic_choice_v6`、`event_structured_allowlist_v6`、`deck_edit:structured_targets_v6`）。
+
+- **发行身份**（以 [`packaging/compatibility.json`](../packaging/compatibility.json) 为唯一事实）：`snapshot_id` 为 `knowledge-2e4bfb527ed48fef-facts-8f5a909193363077-params-04c428da318425c3`，`release_fingerprint` 为 `378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60`。
+- **`0.4.0` 核心决策可信度与机制改进**：
+  - **P0 删牌跨决策统一估值**：引入 `DeckRemovalValuer` 统一商店删牌与牌组编辑删牌口径，跨决策 42/42 一致；
+  - **0-源无效攻击命中门控修复**：修复无触发源（如 0 箭等）场景误计触发收益的问题；
+  - **商店/遗物上下文缺口与置信度传递**：打通商店与遗物决策的 `context.gaps` 透传与置信度降级；
+  - **赛后复盘与 AI Coach 证据分级 A/B/C**：离线 HTML 复盘与 `coach/` 接入 A（精确可评）/ B（估算或局部缺口参考，最高 Tier-2）/ C（不作失误评价）分级；
+  - **V3/V4 实证基准与 11 项高频通用机制补齐**：在 79 题黄金标准集与 260 题分层基准上实测 V3 vs V4（见 [`docs/eval/040-v3-vs-v4-and-gap-priority.md`](eval/040-v3-vs-v4-and-gap-priority.md)），NO-GO 维持 `card_reward:deck_fitness_3`，并补齐 11 项高频通用机制提升 6 角色覆盖率；
+  - **篝火与单调性验证**：新增篝火 `Clone` / `Wuppy` 观察与策略支持，以及 14 项无答案单调性性质测试（`tests/test_monotonicity_properties.py`）；
+  - **`v0.115.0` 程序集 IL 事实同步**：完成 `v0.115.0` 119 条跨模型 IL 复核（`stale == 0`），67 种药水事实对齐 `v0.115.0`。
+- **全量门禁与桌面安装包构建证据**（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe`，退出码 `0`，耗时 `5m26s`）：
+  - **全量门禁**：**`998 / 998` PASS**（`Ran 998 tests in 223.406s — OK`，0 失败 / 0 错误 / 0 跳过），包含：
+    - 无头 Godot Mono 4.5.1 `DrawerLayoutTests::test_production_drawer_fits_content_and_scrolls_only_when_needed`（`ok`）；
+    - 调用本机 `v0.115.0` `sts2.dll` 的 C# `ModBehaviorTests`（`ok`）；
+  - **Mod `0.4.0` 三件套编译**：**`0 个警告、0 个错误`**
+    - `STS2GuideReadOnlyExporter.dll`（`329216` bytes，SHA-256 `cda10e6f896ddd67f5d68d70aa8246696a484251e8cbcd3ae8c2f7f372d796ee`）；
+    - `STS2GuideReadOnlyExporter.json`（`355` bytes，SHA-256 `d672d1f7515dc3d8ee89e6305b68afad325fe4a3a8066c5d74e343b191be0f4f`）；
+    - `STS2GuideReadOnlyExporter.pck`（`692` bytes，SHA-256 `042fb419fc25342c3dfaaa166a21572621eb161f77cc92176980e2726c48a929`）；
+  - **冻结 EXE**：`dist\STS2 Guide.exe`（`70897438` bytes，SHA-256 `31a458827f967723d32c9b0edd18f9dcbd1e324a2a4bf2d8a6568786ea7a448e`），`--startup-check` 冒烟通过且无残留锁；
+  - **Inno Setup 6 安装包**：`dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe`（`68.93 MB` / `72282346` bytes，SHA-256 `4869BABD7E847145B2071D7AA446CC6E248A9CD79B86DC0F3E2CA7EE2CC246B6`）；
+  - **Payload 审计**：`scripts/audit_public_beta.py` 通过（`dist\release-manifest.json`，`release_fingerprint` 为 `378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60`）。
+- **待本机安装与实机验收**：`0.4.0-alpha.0` 已完成 998/998 全量门禁、安装包构建与 payload 审计，但**尚未安装本机 `0.4.0` 安装包/Mod 三件套，也尚未完成 Steam 局内实机验收**——全部 **7 类决策 + 多角色（含愚者）+ 原地只读分数角标**仍为**待安装与真机验收**，不继承旧版本实机结论，也不以自动测试或打包通过替代安装与真机完成。
+
+### 历史发行与验收记录
+
+**2026-12-12：候选 `0.3.18-alpha.0` / Mod `0.3.18` / 游戏 `v0.114.0`（`main` `dc64b75`，`sts2.dll` SHA-256 `ddceb87905b6096deb7be975922e24a53992453675df26df545b1c46b1826c5d`）——已完成全量 956/956 门禁与本机安装校验，未完成 Steam 局内实机验收，已被 `0.4.0-alpha.0` / `v0.115.0` 取代。**
 
 - **实机反馈修复**：选牌显示本地化牌名，升级和移除理由显示牌名。升级估值使用牌组适合度差值，部分估值和未知候选有明确提示。
 - **混合模式界面**：选牌、商店及牌组编辑 3 屏在原生候选旁显示只读分数角标，抽屉展示前五项及理由并支持展开其余项。牌组编辑合并重复牌展示行，候选校验仍逐实例执行。
 - **动态篝火推荐**：基于有效回血、前方沿地图边可达的精英与首领、路线偏好以及合法目标中最佳单张升级的估值，比较休息、锻造与其他动作。
 - **发行身份**：`snapshot_id` 为 `knowledge-85ffa4aa4754b20d-facts-79d3e0bc1a9272e9-params-04c428da318425c3`，`release_fingerprint` 为 `ff8731cf44e150a507537adb64dd9423c7fd163d67a2a214084f4055244af06b`。已用发行 SQLite 元数据重算并与兼容清单、Mod 和六份协议示例核对。
-- **自动验证与构建产物**：`scripts/build_public_beta.ps1` 已跑通 **956/956** 全量门禁（含无头 Godot Mono 抽屉布局测试与调用真实程序集的 C# 行为测试）；Mod 三件套（DLL / PCK / JSON）编译 **0 警告、0 错误**；冻结 EXE、Inno Setup 安装包 `STS2-Guide-0.3.18-alpha.0-win-x64-setup.exe`（SHA-256 `41F7FDD29920BFE91881D7B039B2A3697C9597DDA0480162D0E045054EA7E6CB`）与 payload 审计全部完成。
-- **安装态**：本机 Steam 目录已安装 `0.3.18` Mod 三件套，且哈希与发行产物一致。
-- **待实机验收**：`0.3.18` 安装后**尚未完成** Steam 局内实机游玩回归——全部 **7 类决策 + 多角色（含愚者）+ 原地只读分数角标**仍为**待实机验收**，不继承旧版本实机结论，也不以自动门禁或安装完成替代真机完成。
-- **下一阶段 `0.4.0` 已确认待修 P0（决策可信度）**：
-  1. 删牌估值矛盾与误删风险（统一删牌估值口径并修复误删）；
-  2. 无效攻击触发误命中（如 0 箭等无触发源仍被计入触发收益）；
-  3. 商店决策漏传 `context.gaps`（打通商店缺口与置信度传递）。
-
-### 历史发行与验收记录
+- **自动验证与构建产物**：`scripts/build_public_beta.ps1` 已跑通 **956/956** 全量门禁（含无头 Godot Mono 抽屉布局测试与调用真实程序集的 C# 行为测试）；Mod 三件套（DLL / PCK / JSON）编译 **0 警告、0 错误**；冻结 EXE、Inno Setup 安装包 `STS2-Guide-0.3.18-alpha.0-win-x64-setup.exe`（SHA-256 `41F7FDD29920BFE91881D7B039B2A3697C9597DDA0480162D0E045054EA7E6CB`）与 payload 审计全部完成；本机 Steam 目录曾安装 `0.3.18` Mod 三件套并核对哈希一致，未完成 Steam 局内实机验收。
 
 **2026-11-30：候选 `0.3.17-alpha.0` / Mod `0.3.17` / 游戏 `v0.114.0`。** 此版本的发行 SQLite 与 Mod DLL 已生成，以下验证证据属于该候选。
 
