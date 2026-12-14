@@ -22,6 +22,7 @@ an ignored restriction would credit cards it does not apply to.
 from __future__ import annotations
 
 import math
+from functools import cached_property
 from dataclasses import dataclass, field, replace
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -265,10 +266,36 @@ class CardProfile:
     # Status, Curse or Quest card) or is a generated card.
     upgraded_profile: Optional["CardProfile"] = None
 
-    @property
+    @cached_property
     def once_per_fight(self) -> bool:
         # Played Power cards and self-exhausting cards leave the fight.
         return self.exhausts_self or self.card_type == "Power"
+
+    @cached_property
+    def uses_damage(self) -> bool:
+        return any(effect.get("amount_from") == "damage_dealt" for effect in self.effects)
+
+    @cached_property
+    def shoots_arrow(self) -> bool:
+        return any(effect.get("kind") == "damage" and effect.get("source") == "arrow" for effect in self.effects)
+
+    @cached_property
+    def play_effects(self) -> tuple:
+        return tuple(
+            (effect, effect.get("kind"), _needs_resolution(effect) or self.card_id == "SOVEREIGN_BLADE")
+            for effect in self.effects
+        )
+
+    @cached_property
+    def needs_estimates(self) -> bool:
+        return bool(self.cost_rule or self.uses_damage or any(
+            effect.get("source") == "osty" or (_needs_resolution(effect) and not _only_kill_repeats(effect))
+            for effect in self.effects
+        ))
+
+    @cached_property
+    def block_effects(self) -> tuple:
+        return tuple(effect for effect in self.effects if effect.get("kind") == "block")
 
 
 @dataclass(frozen=True)
@@ -1679,6 +1706,23 @@ def _poisson_cost_states(base_c: float, delta: float, lam: float) -> list[tuple[
     return states or [(1.0, base_c)]
 
 
+def _needs_resolution(effect: Mapping) -> bool:
+    return (
+        "scale" in effect or "hits_scale" in effect or "count_scale" in effect
+        or "times_scale" in effect or "multiply_if" in effect or "filter" in effect
+        or effect.get("kind") in {"upgrade_cards", "top_deck", "tutor"}
+        or bool(effect.get("condition"))
+    )
+
+
+def _only_kill_repeats(effect: Mapping) -> bool:
+    return (
+        effect.get("kind") == "damage"
+        and (effect.get("hits_scale") or {}).get("per") == "enemies_killed_by_this_card"
+        and not any(effect.get(key) for key in ("condition", "filter", "scale", "count_scale", "times_scale", "multiply_if"))
+    )
+
+
 class _Engine:
     def __init__(
         self,
@@ -1734,7 +1778,27 @@ class _Engine:
         grouped: Dict[int, list] = {}
         for card in self.cards:
             grouped.setdefault(id(card), [card, 0])[1] += 1
-        self.copies = [(card, float(n)) for card, n in grouped.values()]
+        self.entries = [(key, card, float(count)) for key, (card, count) in grouped.items()]
+        self.copies = [(card, count) for _, card, count in self.entries]
+        self.draw_rates = [(key, card.once_per_fight) for key, card, _ in self.entries]
+        self.innate = [card for card in self.known if card.innate]
+        self.returning = list({
+            id(card): card for card in self.known if card.returns and not card.once_per_fight
+        }.values())
+        self.needs_estimates = (
+            any(card.needs_estimates for card, _ in self.copies)
+            or any(generated.targets is not None for _, generated in self.sources)
+            or any((mechanic.get("effect") or {}).get("kind") == "upgrade_cards" for mechanic in mechanic_sources)
+        )
+        self.arrow_cards = [(key, count) for key, card, count in self.entries if card.shoots_arrow]
+        self.star_cards = [(key, count, card.star_cost) for key, card, count in self.entries if card.star_cost]
+        self.sly = [card for card in self.cards if card.sly]
+        self.retained_costs = [(key, count) for key, card, count in self.entries
+                               if card.retain and card.cost is not None and not card.x_cost]
+        self.melody_cards = {
+            tag: [(key, count) for key, card, count in self.entries if tag in card.tags]
+            for tag in MELODY_TAGS
+        }
         # Cards that exhaust every Status card in combat (Flak Cannon).
         self.status_clearers = {
             id(c) for c in self.cards if any(
@@ -2130,26 +2194,23 @@ class _Engine:
             self.pass_size, self.pass_drawn = size, drawn
             supply = max(0.0, base_energy + extra_energy)
             self.supply = supply
-            rates = {
-                id(c): min(per_turn, 1.0 / turns) if c.once_per_fight else per_turn
-                for c in self.known
-            }
-            for c in self.known:
-                if c.innate:
-                    # Always in the opening hand: a one-off card is certain to
-                    # be seen, any other gains the first-turn draws it lacked.
-                    rates[id(c)] = (
-                        1.0 / turns if c.once_per_fight
-                        else min(1.0, per_turn + (1.0 - per_turn) / turns)
-                    )
-            for c in {id(card): card for card in self.known}.values():   # copies share one rate
-                if c.returns and not c.once_per_fight:
-                    # Seen by turn t with chance 1-(1-p)^t, then every turn.
-                    # (A card put back on top also takes one of the turn's
-                    # draws; that small cost to the other cards is left out.)
-                    whole = max(1, int(round(turns)))
-                    seen = sum(1.0 - (1.0 - rates[id(c)]) ** t for t in range(1, whole + 1)) / whole
-                    rates[id(c)] = 1.0 if c.innate else max(rates[id(c)], seen)
+            once_rate = min(per_turn, 1.0 / turns)
+            rates = {key: once_rate if once else per_turn for key, once in self.draw_rates}
+            for card in self.innate:
+                # Always in the opening hand: a one-off card is certain to
+                # be seen, any other gains the first-turn draws it lacked.
+                rates[id(card)] = (
+                    1.0 / turns if card.once_per_fight
+                    else min(1.0, per_turn + (1.0 - per_turn) / turns)
+                )
+            for card in self.returning:
+                # Seen by turn t with chance 1-(1-p)^t, then every turn.
+                # (A card put back on top also takes one of the turn's
+                # draws; that small cost to the other cards is left out.)
+                whole = max(1, int(round(turns)))
+                rate = rates[id(card)]
+                seen = sum(1.0 - (1.0 - rate) ** turn for turn in range(1, whole + 1)) / whole
+                rates[id(card)] = 1.0 if card.innate else max(rate, seen)
             for card in self.virtual:
                 rates[id(card)] = 0.0
             if self.blade is not None and previous.forge_events > 0:
@@ -2191,38 +2252,48 @@ class _Engine:
             paid_afford: Dict[int, float] = {}
             paid_energy: Dict[int, float] = {}
             brick_cost: Dict[int, float] = {}
-            for c, _ in self.copies:
-                fs, pa, pe, bc, eff_c = self._cost_profile(
-                    c, base_energy, extra_energy, max_turn_extra, deficit, max_turn_loss
-                )
-                free_share[id(c)] = fs
-                paid_afford[id(c)] = pa
-                paid_energy[id(c)] = pe
-                brick_cost[id(c)] = bc
-                if not c.x_cost:
-                    self._cost_cache[id(c)] = eff_c
-            demand = sum(
-                n * rates[id(c)] * paid_energy[id(c)]
-                for c, n in self.copies if c.cost is not None and not c.x_cost
-            )
+            demand = x_rate = 0
+            fixed_costs = not self.cost_adjustments and not deficit
+            for key, card, count in self.entries:
+                if (fixed_costs and not card.cost_rule and not card.x_cost
+                        and card.cost is not None and 0.0 <= card.cost <= base_energy):
+                    eff_c = pe = card.cost
+                    fs, pa = (0.0, 1.0) if pe else (1.0, 0.0)
+                    bc = 0.0
+                else:
+                    fs, pa, pe, bc, eff_c = self._cost_profile(
+                        card, base_energy, extra_energy, max_turn_extra, deficit, max_turn_loss
+                    )
+                free_share[key] = fs
+                paid_afford[key] = pa
+                paid_energy[key] = pe
+                brick_cost[key] = bc
+                if not card.x_cost:
+                    self._cost_cache[key] = eff_c
+                    if card.cost is not None:
+                        demand += count * rates[key] * pe
+                else:
+                    x_rate += count * rates[key]
             # Unplayable high-cost cards keep a size-invariant brick penalty so
             # adding unrelated 0-cost cards cannot inflate energy by diluting a
             # dead card's draw rate. In-fight upgraded profiles blend with their
             # base deck card instead of double-counting.
             brick_demand = 0.0
-            for c, n in self.copies:
+            for key, c, n in self.entries:
+                if not brick_cost[key] and not upgraded_share:
+                    continue
                 if c.cost is None or c.x_cost:
                     continue
-                if id(c) in self.known_set:
-                    eff_brick = brick_cost[id(c)]
+                if key in self.known_set:
+                    eff_brick = brick_cost[key]
                     if c.upgraded_profile is not None and id(c.upgraded_profile) in brick_cost:
                         eff_brick = (
                             (1.0 - upgraded_share) * eff_brick
                             + upgraded_share * brick_cost[id(c.upgraded_profile)]
                         )
                     brick_demand += n * eff_brick
-                elif id(c) not in self.upgraded_base:
-                    brick_demand += n * rates[id(c)] * brick_cost[id(c)]
+                elif key not in self.upgraded_base:
+                    brick_demand += n * rates[key] * brick_cost[key]
             # First k plays, discounted for imperfect sequencing. A share of
             # actual payable demand cannot refund X, bricks or already free cards.
             if self.free_energy or self.free_stars:
@@ -2235,15 +2306,11 @@ class _Engine:
             playable = min(1.0, supply / demand) if demand > 0 else 1.0
             # A retained card waits in hand until it can be paid for, so it is
             # paid first; the other cards share what is left.
-            kept_demand = sum(
-                n * rates[id(c)] * paid_energy[id(c)] for c, n in self.copies
-                if c.retain and c.cost is not None and not c.x_cost
-            )
+            kept_demand = sum(count * rates[key] * paid_energy[key] for key, count in self.retained_costs)
             kept_share = min(1.0, supply / kept_demand) if kept_demand > 0 else 1.0
             if kept_demand > 0 and demand > supply:
                 rest = demand - kept_demand
                 playable = max(0.0, supply - kept_demand * kept_share) / rest if rest > 0 else 1.0
-            x_rate = sum(n * rates[id(c)] for c, n in self.copies if c.x_cost)
             # X cards spend what the other plays leave, shared between them.
             x_value = max(0.0, supply - demand) / max(1.0, x_rate) if x_rate else 0.0
             self.x_value = x_value
@@ -2257,27 +2324,27 @@ class _Engine:
             x_spent = x_rate * x_value if x_rate > 0.0 else 0.0
             self.energy_spent = min(supply, demand + x_spent)
             plays = {
-                id(c): (
-                    rates[id(c)] * (
+                key: (
+                    rates[key] * (
                         1.0 if _has_zero_x_effect(c) else min(1.0, x_value)
                     )
                     if c.x_cost else (
-                        rates[id(c)] * (
-                            free_share[id(c)] + paid_afford[id(c)] * (kept_share if c.retain else playable)
+                        rates[key] * (
+                            free_share[key] + paid_afford[key] * (kept_share if c.retain else playable)
                         )
                         if c.cost is not None else 0.0
                     )
                 )
-                for c, _ in self.copies
+                for key, c, _ in self.entries
             }
             # Stars carry over between turns (PlayerCombatState keeps them;
             # only death resets them): star cards share the fight's stars.
-            star_demand = sum(n * plays[id(c)] * c.star_cost for c, n in self.copies if c.star_cost)
+            star_demand = sum(count * plays[key] * cost for key, count, cost in self.star_cards)
             if star_demand > 0:
                 free = 0.75 * min(1.0, self.free_stars / offered) if self.free_stars else 0.0
                 star_playable = min(1.0, free + star_supply / star_demand)
                 # Copies share one profile (and one entry in ``plays``).
-                for key in {id(c) for c in self.cards if c.star_cost}:
+                for key, _, _ in self.star_cards:
                     plays[key] *= star_playable
             # Replays (Burst, Echo Form...): extra plays that cost nothing,
             # shared between the matching cards in proportion to their plays.
@@ -2296,7 +2363,7 @@ class _Engine:
             # an effect is played for free. A chosen discard takes a Sly card
             # in hand when there is one; a random one hits a copy 1/size of the
             # time. End-of-turn discards do not trigger it.
-            sly = [c for c in self.cards if c.sly]
+            sly = self.sly
             if sly and previous_discards > 0:
                 in_hand = len(sly) * per_turn
                 chosen = min(1.0, previous_chosen / in_hand) if in_hand > 0 else 0.0
@@ -2316,10 +2383,7 @@ class _Engine:
             # explicit dislodge_arrow plays. Without arrow slots no shot lands.
             arrow_slots = self.situation.arrow_slots + previous.arrow_slots * elapsed
             self.arrow_slots_now = arrow_slots
-            shot_demand = sum(
-                n * plays[id(c)] for c, n in self.copies
-                if any(e.get("kind") == "damage" and e.get("source") == "arrow" for e in c.effects)
-            )
+            shot_demand = sum(count * plays[key] for key, count in self.arrow_cards)
             # Conditional attacks (e.g. against an Impaled target) must
             # actually land before they help recycle an arrow.
             non_arrow_hits = previous.non_arrow_hits
@@ -2340,8 +2404,8 @@ class _Engine:
                 self.impaled_prob = 0.0
                 self.arrow_dislodges = 0.0
             self.melody_plays = {
-                tag: sum(n * plays[id(c)] for c, n in self.copies if tag in c.tags)
-                for tag in MELODY_TAGS
+                tag: sum(count * plays[key] for key, count in tagged)
+                for tag, tagged in self.melody_cards.items() if tagged
             }
             self.melody_source_plays = plays
             self._estimate(previous, plays, drawn)
@@ -2349,51 +2413,76 @@ class _Engine:
             # (``_apply`` is linear in the number of applications).
             card_peak_energy: Dict[int, float] = {}
             card_peak_loss: Dict[int, float] = {}
-            for card, copies in self.copies:
-                card_x = self.card_x.get(id(card)) if card.x_cost else None
+            for key, card, copies in self.entries:
+                rate = plays[key]
+                if not rate:
+                    continue
+                card_x = self.card_x.get(key) if card.x_cost else None
                 pos_gain = neg_loss = 0.0
                 prior_damage = 0.0
                 prior_draw = 0.0
-                for effect in card.effects:
-                    resolved, chance = self._resolve(effect, card, plays[id(card)])
+                for effect, kind, dynamic in card.play_effects:
+                    if not dynamic and card_x is None and not card.uses_damage:
+                        times = rate * copies
+                        if (kind == "damage" and not self.all_targets and not effect.get("source")
+                                and not effect.get("hits_x") and not _is_unpowered_damage(effect)):
+                            target = effect.get("target") or "single"
+                            if target in {"single", "random", "all"}:
+                                hits = self._hits(effect)
+                                totals.owner_hits += times * hits
+                                totals.non_arrow_hits += times * hits
+                                if times > 0:
+                                    dealt = float(effect.get("amount") or 0.0) * hits * times
+                                    setattr(totals, target, getattr(totals, target) + dealt)
+                                continue
+                        if kind == "block" and not effect.get("times") and not effect.get("unpowered"):
+                            if times > 0:
+                                totals.block += float(effect.get("amount") or 0.0) * times
+                                totals.block_events += times
+                            continue
+                        if kind == "gain_stars":
+                            if times > 0:
+                                totals.stars += float(effect.get("amount") or 0.0) * times
+                            continue
+                    resolved, chance = self._resolve(effect, card, rate) if dynamic else (effect, 1.0)
                     if resolved.get("amount_from") == "damage_dealt":
                         resolved = {**resolved, "amount": prior_damage}
-                    elif resolved.get("kind") == "top_deck" and resolved.get("scope") == "hand":
+                    elif kind == "top_deck" and resolved.get("scope") == "hand":
                         avail = self.estimates["other_cards_in_hand"] + prior_draw
                         resolved = {
                             **resolved,
                             "moved": _expected_taken(float(resolved.get("count") or 0.0), avail),
                         }
-                    if resolved.get("kind") == "damage":
+                    if kind == "damage":
                         chance *= self._source_availability(effect)
                         if not _is_unpowered_damage(resolved):
-                            hits = plays[id(card)] * copies * chance * self._hits(resolved, card_x)
+                            hits = rate * copies * chance * self._hits(resolved, card_x)
                             if resolved.get("source") == "osty":
                                 totals.pet_hits += hits
                             else:
                                 totals.owner_hits += hits
                                 if resolved.get("source") != "arrow":
                                     totals.non_arrow_hits += hits
-                    applied_times = plays[id(card)] * chance * copies
-                    if (self.all_targets and resolved.get("kind") == "damage"
+                    applied_times = rate * chance * copies
+                    if (self.all_targets and kind == "damage"
                             and resolved.get("target", "single") == "single"):
                         converted = applied_times * self.all_targets.get(card.card_id, 0.0)
                         self._apply(totals, {**resolved, "target": "all"}, converted, card_x)
                         applied_times -= converted
                     self._apply(totals, resolved, applied_times, card_x)
-                    if resolved.get("kind") == "damage":
+                    if kind == "damage" and card.uses_damage:
                         prior_damage += self._expected_effect_damage(resolved, card, card_x, chance)
-                    elif resolved.get("kind") in {"draw", "tutor"}:
+                    elif kind in {"draw", "tutor"}:
                         d_amt = float(resolved.get("amount") or 0.0)
                         if card_x is not None and resolved.get("per_x"):
                             d_amt *= card_x + float(resolved.get("x_bonus") or 0.0)
                         prior_draw += max(0.0, d_amt) * chance
-                    if resolved.get("kind") == "energy" and applied_times > 0.0:
+                    if kind == "energy" and applied_times > 0.0:
                         amt = float(resolved.get("amount") or 0.0)
                         if card_x is not None and resolved.get("per_x"):
                             amt *= card_x + float(resolved.get("x_bonus") or 0.0)
                         scale = effect.get("scale")
-                        if isinstance(scale, Mapping) and scale.get("per") == "energy_after_cost":
+                        if scale and isinstance(scale, Mapping) and scale.get("per") == "energy_after_cost":
                             c_cost = self._cost(card) or 0.0
                             peak_amt = float(effect.get("amount") or 0.0) + (
                                 float(scale.get("factor") or 0.0) * max(0.0, base_energy - c_cost)
@@ -2411,7 +2500,7 @@ class _Engine:
                 if neg_loss > 0.0:
                     card_peak_loss[id(card)] = neg_loss
             # Deduplicate in-fight upgraded virtual profiles against their deck base copy.
-            for card, copies in self.copies:
+            for card, copies in (self.copies if card_peak_energy or card_peak_loss else ()):
                 if id(card) in self.known_set:
                     peak = card_peak_energy.get(id(card), 0.0)
                     loss = card_peak_loss.get(id(card), 0.0)
@@ -2427,13 +2516,16 @@ class _Engine:
                         totals.max_turn_loss += max(1.0, math.ceil(plays[id(card)])) * card_peak_loss[id(card)]
             self._apply_damage_modifiers(totals, plays, x_value)
             self._apply_block_modifiers(totals, plays)
-            self._apply_events(totals, plays, drawn, played, block_estimate, x_value)
-            self._apply_orbs(totals)
+            if self.events:
+                self._apply_events(totals, plays, drawn, played, block_estimate, x_value)
+            if totals.channels:
+                self._apply_orbs(totals)
             extra_draw, extra_energy, block_estimate = totals.draw, totals.energy, totals.block
-            peak_fixed_gain = max((v for v in totals.fixed_turn_energy.values() if v > 0.0), default=0.0)
-            peak_fixed_loss = max((-v for v in totals.fixed_turn_energy.values() if v < 0.0), default=0.0)
-            max_turn_extra = totals.max_turn_extra + peak_fixed_gain
-            max_turn_loss = totals.max_turn_loss + peak_fixed_loss
+            max_turn_extra = totals.max_turn_extra
+            max_turn_loss = totals.max_turn_loss
+            if totals.fixed_turn_energy:
+                max_turn_extra += max(0.0, max(totals.fixed_turn_energy.values()))
+                max_turn_loss += max(0.0, -min(totals.fixed_turn_energy.values()))
             star_supply = totals.stars
             previous = totals
             previous_plays = plays
@@ -2643,18 +2735,6 @@ class _Engine:
         fight are taken at its average elapsed turn.
         """
 
-        turns = self.situation.fight_turns
-        elapsed = max(0.0, turns - 1.0) / 2.0
-        exhausts = previous.exhausts + sum(n * plays[id(c)] for c, n in self.copies if c.exhausts_self)
-        known = max(1, len(self.known))
-        attacks = sum(1 for c in self.known if c.card_type == "Attack") / known
-        hand = max(0.0, drawn - 1.0) / 2.0  # other cards still in hand at a random play
-        incoming = self.situation.incoming_attack
-        hit = max(0.0, min(1.0, (incoming - previous.block) / incoming)) if incoming > 0 else 0.0
-        revive = 1.0 - math.exp(-previous.summon_events)
-        death = min(1.0, hit + previous.osty_kills)
-        alive = revive / (revive + death) if revive + death > 0 else (1.0 if previous.summoned > 0 else 0.0)
-        last = self.last_plays
         # Damage dealt per turn summed over the enemies (previous pass).
         self.damage_dealt = (
             previous.single + previous.random + previous.osty_single + previous.osty_random
@@ -2672,6 +2752,20 @@ class _Engine:
             + previous.orb_single + previous.orb_random + previous.orb_all
             + previous.doom_single + previous.doom_all
         ) > 0.0
+        if not self.needs_estimates:
+            return
+        turns = self.situation.fight_turns
+        elapsed = max(0.0, turns - 1.0) / 2.0
+        exhausts = previous.exhausts + sum(n * plays[key] for key, card, n in self.entries if card.exhausts_self)
+        known = max(1, len(self.known))
+        attacks = sum(1 for c in self.known if c.card_type == "Attack") / known
+        hand = max(0.0, drawn - 1.0) / 2.0  # other cards still in hand at a random play
+        incoming = self.situation.incoming_attack
+        hit = max(0.0, min(1.0, (incoming - previous.block) / incoming)) if incoming > 0 else 0.0
+        revive = 1.0 - math.exp(-previous.summon_events)
+        death = min(1.0, hit + previous.osty_kills)
+        alive = revive / (revive + death) if revive + death > 0 else (1.0 if previous.summoned > 0 else 0.0)
+        last = self.last_plays
         # Per-type play totals of the previous pass, shared by every card.
         self.play_totals = {
             "Attack": sum(n * last.get(id(c), 0.0) for c, n in self.copies if c.card_type == "Attack"),
@@ -2705,7 +2799,7 @@ class _Engine:
             n * rates.get(id(c), 0.0) for c, n in self.copies if c.card_type == "Status"
         )
         unplayed = enemy_status + sum(
-            n * max(0.0, rates.get(id(c), 0.0) - plays[id(c)]) for c, n in self.copies
+            count * max(0.0, rates[key] - plays[key]) for key, _, count in self.entries
         )
         self.estimates = {
             "orb_count": previous.orbs_held,
@@ -2820,13 +2914,6 @@ class _Engine:
         Returns the resolved effect and the chance its condition holds.
         """
 
-        if (
-            "scale" not in effect and "hits_scale" not in effect and "count_scale" not in effect
-            and "times_scale" not in effect and "multiply_if" not in effect
-            and "filter" not in effect and effect.get("kind") not in {"upgrade_cards", "top_deck", "tutor"}
-            and not effect.get("condition") and card.card_id != "SOVEREIGN_BLADE"
-        ):
-            return effect, 1.0  # nothing depends on the fight's state
         resolved = dict(effect)
         if effect.get("kind") == "upgrade_cards":
             resolved["instances"] = self._upgrade_instances(effect, "play", card)
@@ -2840,6 +2927,13 @@ class _Engine:
             resolved["count"] = self._hand_takes(effect, card)
         if card.card_id == "SOVEREIGN_BLADE" and effect.get("kind") == "damage":
             resolved["amount"] = float(effect.get("amount") or 0.0) + self.forge_bonus
+        hits_scale = effect.get("hits_scale")
+        if not (effect.get("scale") or effect.get("count_scale") or effect.get("times_scale") or effect.get("multiply_if")):
+            if not hits_scale:
+                return resolved, self._condition_chance(effect.get("condition") or {}, card)
+            if hits_scale.get("per") == "enemies_killed_by_this_card":
+                resolved["hits"] = float(hits_scale.get("base") or 0.0) + self._repeats_on_kill(resolved)
+                return resolved, self._condition_chance(effect.get("condition") or {}, card)
         estimates = dict(self.estimates)
         # Plays of this card earlier in the same fight, on average.
         estimates["own_previous_plays"] = max(0.0, rate * self.situation.fight_turns - 1.0) / 2.0
@@ -3169,10 +3263,10 @@ class _Engine:
             plays[id(c)] * sum(
                 self._block_times(e, c)
                 * self._condition_chance(e.get("condition") or {}, c)
-                for e in c.effects if e.get("kind") == "block"
+                for e in c.block_effects
             )
             for c in self.cards
-            if any(e.get("kind") == "block" for e in c.effects)
+            if c.block_effects
         )
 
     def _event_rate(
@@ -3547,7 +3641,7 @@ class _Engine:
         )
         # Stretch: next powered block-gaining card only, once per block instance on that card.
         block_card_plays = sum(
-            plays[id(c)] for c in self.cards if any(e.get("kind") == "block" for e in c.effects)
+            plays[id(c)] for c in self.cards if c.block_effects
         )
         block_instances = self._block_plays(plays)
         stretch_bonus = (

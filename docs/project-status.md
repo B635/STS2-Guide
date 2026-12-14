@@ -18,17 +18,18 @@
   - **赛后复盘与 AI Coach 证据分级 A/B/C**：离线 HTML 复盘与 `coach/` 接入 A（精确可评）/ B（估算或局部缺口参考，最高 Tier-2）/ C（不作失误评价）分级；
   - **V3/V4 实证基准与 11 项高频通用机制补齐**：在 79 题黄金标准集与 260 题分层基准上实测 V3 vs V4（见 [`docs/eval/040-v3-vs-v4-and-gap-priority.md`](eval/040-v3-vs-v4-and-gap-priority.md)），NO-GO 维持 `card_reward:deck_fitness_3`，并补齐 11 项高频通用机制提升 6 角色覆盖率；
   - **篝火与单调性验证**：新增篝火 `Clone` / `Wuppy` 观察与策略支持，以及 14 项无答案单调性性质测试（`tests/test_monotonicity_properties.py`）；
-  - **`v0.115.0` 程序集 IL 事实同步**：完成 `v0.115.0` 119 条跨模型 IL 复核（`stale == 0`），67 种药水事实对齐 `v0.115.0`。
-- **全量门禁与桌面安装包构建证据**（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe`，退出码 `0`，耗时 `5m26s`）：
-  - **全量门禁**：**`998 / 998` PASS**（`Ran 998 tests in 223.406s — OK`，0 失败 / 0 错误 / 0 跳过），包含：
+  - **`v0.115.0` 程序集 IL 事实同步**：完成 `v0.115.0` 119 条跨模型 IL 复核（`stale == 0`），67 种药水事实对齐 `v0.115.0`；
+  - **CI 选牌延迟与缓存正确性修复**：针对 GitHub Actions Run #8 `python` 任务在 `test_turn_micro_sim.py` 的 `< 300.0 ms` 断言失败（单次 `recommend()` 打开 65 次 SQLite 连接 + `deck_mechanics.py` / `turn_micro_sim.py` 热循环开销），在 `storage/relational.py` 引入每推荐会话级 `catalog_session()`（SQLite 连接 `65 → 1`）、在 `advisor/deck_mechanics.py` 与 `advisor/deck_fitness.py` 缓存静态卡牌属性并复用评分、在 `advisor/turn_micro_sim.py` 优化热循环并顺带修复 `_SIM_CARD_CACHE` 对象地址复用碰撞 bug；生产 V3 79/79 逐位一致，V4 首轮 CPU 峰值 `375.0 ms → 109.4 ms`（降幅 70.8%），保留 `< 300.0 ms` 断言原样未削弱。
+- **全量门禁与桌面安装包构建证据**（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe`，退出码 `0`）：
+  - **全量门禁**：**`998 / 998` PASS**（`Ran 998 tests in 290.827s — OK`，0 失败 / 0 错误 / 0 跳过），包含：
     - 无头 Godot Mono 4.5.1 `DrawerLayoutTests::test_production_drawer_fits_content_and_scrolls_only_when_needed`（`ok`）；
     - 调用本机 `v0.115.0` `sts2.dll` 的 C# `ModBehaviorTests`（`ok`）；
   - **Mod `0.4.0` 三件套编译**：**`0 个警告、0 个错误`**
-    - `STS2GuideReadOnlyExporter.dll`（`329216` bytes，SHA-256 `cda10e6f896ddd67f5d68d70aa8246696a484251e8cbcd3ae8c2f7f372d796ee`）；
+    - `STS2GuideReadOnlyExporter.dll`（`329216` bytes，SHA-256 `9df66102dbf9281a7cfd81a510bb74aba79a1033c821f0aec0505444319040a0`）；
     - `STS2GuideReadOnlyExporter.json`（`355` bytes，SHA-256 `d672d1f7515dc3d8ee89e6305b68afad325fe4a3a8066c5d74e343b191be0f4f`）；
     - `STS2GuideReadOnlyExporter.pck`（`692` bytes，SHA-256 `042fb419fc25342c3dfaaa166a21572621eb161f77cc92176980e2726c48a929`）；
-  - **冻结 EXE**：`dist\STS2 Guide.exe`（`70897438` bytes，SHA-256 `31a458827f967723d32c9b0edd18f9dcbd1e324a2a4bf2d8a6568786ea7a448e`），`--startup-check` 冒烟通过且无残留锁；
-  - **Inno Setup 6 安装包**：`dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe`（`68.93 MB` / `72282346` bytes，SHA-256 `4869BABD7E847145B2071D7AA446CC6E248A9CD79B86DC0F3E2CA7EE2CC246B6`）；
+  - **冻结 EXE**：`dist\STS2 Guide.exe`（`70899726` bytes，SHA-256 `46b785dbf2fcb88fc93fc69ef6f97fef139e9e74ebdcace717b83a56bbc6fcf7`），`--startup-check` 冒烟通过且无残留锁；
+  - **Inno Setup 6 安装包**：`dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe`（`68.94 MB` / `72285976` bytes，SHA-256 `A2465DCAE86810BFED82407E21EBEC638FED1125BE8F38AA962E65459FC48B6E`）；
   - **Payload 审计**：`scripts/audit_public_beta.py` 通过（`dist\release-manifest.json`，`release_fingerprint` 为 `378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60`）。
 - **待本机安装与实机验收**：`0.4.0-alpha.0` 已完成 998/998 全量门禁、安装包构建与 payload 审计，但**尚未安装本机 `0.4.0` 安装包/Mod 三件套，也尚未完成 Steam 局内实机验收**——全部 **7 类决策 + 多角色（含愚者）+ 原地只读分数角标**仍为**待安装与真机验收**，不继承旧版本实机结论，也不以自动测试或打包通过替代安装与真机完成。
 

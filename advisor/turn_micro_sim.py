@@ -91,10 +91,12 @@ class _SimCard(NamedTuple):
 class _CardInst:
     """Mutable per-combat instance of a card (tracks per-draw/per-play cost rules)."""
 
-    __slots__ = ("card", "slot_id", "times_drawn", "times_played")
+    __slots__ = ("card", "slot_id", "times_drawn", "times_played", "cost", "simple")
 
-    def __init__(self, card: _SimCard, slot_id: int) -> None:
+    def __init__(self, card: _SimCard, slot_id: int, cost=None, simple=False) -> None:
         self.card = card
+        self.cost = cost
+        self.simple = simple
         self.slot_id = slot_id
         self.times_drawn = 0
         self.times_played = 0
@@ -149,7 +151,7 @@ class MicroSimResult:
     losses: Tuple[float, ...]
 
 
-_SIM_CARD_CACHE: Dict[int, _SimCard] = {}
+_SIM_CARD_CACHE: Dict[int, Tuple[CardProfile, _SimCard]] = {}
 _UNKNOWN_SIM_CARD = _SimCard(
     card_id="UNKNOWN", base_cost=None, x_cost=False, zero_x_effect=False,
     card_type="Status", exhausts=False, ethereal=False, retain=False,
@@ -172,8 +174,8 @@ def compile_sim_card(profile: Optional[CardProfile]) -> _SimCard:
     if profile is None:
         return _UNKNOWN_SIM_CARD
     cached = _SIM_CARD_CACHE.get(id(profile))
-    if cached is not None and cached.card_id == profile.card_id:
-        return cached
+    if cached is not None and cached[0] is profile:
+        return cached[1]
 
     damage_single = 0.0
     damage_all = 0.0
@@ -359,7 +361,7 @@ def compile_sim_card(profile: Optional[CardProfile]) -> _SimCard:
         star_gain=star_gain,
     )
     if len(_SIM_CARD_CACHE) < 4096:
-        _SIM_CARD_CACHE[id(profile)] = compiled
+        _SIM_CARD_CACHE[id(profile)] = (profile, compiled)
     return compiled
 
 
@@ -631,6 +633,20 @@ def simulate_deck_crn(
     if added_card is not None:
         deck_template.append((added_card, -1))
 
+    prepared = []
+    for card, slot in deck_template:
+        cost = None if card.base_cost is None else max(0, int(round(card.base_cost)))
+        simple = not any((
+            card.poison, card.doom, card.strength_gain, card.dexterity_gain, card.vigor_gain,
+            card.aim_gain, card.stretch_gain, card.weak, card.vulnerable, card.draw,
+            card.energy_gain, card.double_energy, card.energy_next_turn, card.orbs_frost,
+            card.orbs_lightning, card.orbs_plasma, card.heal, card.hp_loss, card.generates_status,
+        ))
+        prepared.append((card, slot, cost, simple))
+    p_weak_mult = 1.0 - weak_red * player_weak_rate
+    p_frail_mult = 1.0 - frail_red * player_frail_rate
+    area_factor = 1.0 + extra_enemies * 0.7
+
     for k in range(scenarios.trajectories):
         enemy_hp = scenarios.enemy_hps[k]
         incoming_seq = scenarios.incoming_attacks[k]
@@ -653,12 +669,10 @@ def simulate_deck_crn(
                 )
             else:
                 pile.sort(
-                    key=lambda inst: (
-                        ck if inst.slot_id < 0 else (bk[inst.slot_id] if inst.slot_id < len(bk) else 0.5),
-                    )
+                    key=lambda inst: ck if inst.slot_id < 0 else (bk[inst.slot_id] if inst.slot_id < len(bk) else 0.5)
                 )
 
-        draw_pile: List[_CardInst] = [_CardInst(c, sid) for c, sid in deck_template]
+        draw_pile: List[_CardInst] = [_CardInst(*entry) for entry in prepared]
         shuffle_pile(draw_pile, 0, initial=True)
         discard_pile: List[_CardInst] = []
         hand: List[_CardInst] = []
@@ -727,7 +741,7 @@ def simulate_deck_crn(
             for period, amt in relic_spec.every_turn_energy:
                 if (t + 1) % period == 0:
                     turn_bonus += amt
-            plasma_passive = sum(1 for o in orbs if o == "P")
+            plasma_passive = orbs.count("P")
             energy = max(0, int(round(base_energy + turn_bonus + pending_energy + plasma_passive)))
             pending_energy = 0.0
 
@@ -749,9 +763,10 @@ def simulate_deck_crn(
             melodies_this_turn: set = set()
             osty_attacked = False
             high_cost_played = 0
-            p_weak_mult = 1.0 - weak_red * player_weak_rate
-            p_frail_mult = 1.0 - frail_red * player_frail_rate
             rem_turns = max(1.0, float(scenarios.max_turns - t))
+            short_horizon = min(3.0, rem_turns)
+            long_horizon = min(4.0, rem_turns)
+            weak_value = min(incoming * weak_red, 8.0)
 
             # Greedy integer energy knapsack play loop.
             while hand and (relic_spec.play_limit is None or plays_this_turn < relic_spec.play_limit):
@@ -761,12 +776,14 @@ def simulate_deck_crn(
                 best_is_lethal = False
 
                 need_block = max(0.0, incoming - block)
+                amp = (1.0 + vuln_bonus) if enemy_vuln > 0.0 else 1.0
+                lethal_damage = enemy_hp - enemy_doom
 
                 for idx, inst in enumerate(hand):
                     card = inst.card
                     if card.star_cost > stars + 1e-9:
                         continue
-                    cost = _effective_cost(
+                    cost = inst.cost if not card.x_cost and not card.cost_rule else _effective_cost(
                         inst,
                         energy_now=energy,
                         skills_this_turn=skills_this_turn,
@@ -780,9 +797,8 @@ def simulate_deck_crn(
 
                     x_val = float(cost) if card.x_cost else 1.0
                     # Estimate immediate damage & block of playing this card now.
-                    amp = (1.0 + vuln_bonus) if enemy_vuln > 0.0 else 1.0
                     eff_hits = x_val if card.hits_x else card.hits
-                    if card.is_arrow and arrows_ready <= 0:
+                    if (not card.damage_single and not card.damage_all) or (card.is_arrow and arrows_ready <= 0):
                         dmg_est = 0.0
                     else:
                         base_s = card.damage_single * (x_val if (card.damage_per_x or card.hits_x) else 1.0)
@@ -791,7 +807,7 @@ def simulate_deck_crn(
                         str_add = (strength * eff_hits) if has_dmg else 0.0
                         vig_add = vigor if has_dmg else 0.0
                         aim_add = (aim * eff_hits) if (card.is_arrow and has_dmg) else 0.0
-                        dmg_est = (base_s + str_add + vig_add + aim_add + base_a * (1.0 + extra_enemies * 0.7)) * amp * p_weak_mult
+                        dmg_est = (base_s + str_add + vig_add + aim_add + base_a * area_factor) * amp * p_weak_mult
                     if card.generates_hand_attacks > 0:
                         dmg_est += card.generates_hand_attacks * (card.hand_attack_damage + strength) * amp * p_weak_mult
 
@@ -815,7 +831,7 @@ def simulate_deck_crn(
                     ):
                         continue
 
-                    is_lethal = dmg_est >= enemy_hp - enemy_doom and dmg_est > 0.0
+                    is_lethal = dmg_est >= lethal_damage and dmg_est > 0.0
                     if is_lethal:
                         best_idx, best_cost, best_is_lethal = idx, cost, True
                         break
@@ -824,30 +840,29 @@ def simulate_deck_crn(
                     if cost == 0 and (card.energy_gain > 0.0 or card.draw > 0 or card.double_energy):
                         val = 500.0 + card.energy_gain * 40.0 + card.draw * 30.0
                     else:
-                        blk_saved = min(need_block, blk_est)
-                        e_gain = (max(0.0, float(energy - cost)) if card.double_energy else card.energy_gain)
-                        net_e = e_gain - cost
-                        val = (
-                            blk_saved * 1.45
-                            + dmg_est * 0.90
-                            + card.poison * min(4.0, rem_turns) * 0.85
-                            + card.doom * 0.75
-                            + (card.strength_gain + card.dexterity_gain) * rem_turns * 2.2
-                            + card.vigor_gain * 0.9 + card.aim_gain * 0.9 + card.stretch_gain * 1.1
-                            + card.weak * min(incoming * weak_red, 8.0) * 0.9
-                            + card.vulnerable * 4.0
-                            + card.draw * 4.5
-                            + max(0.0, net_e) * 7.0
-                            + card.energy_next_turn * 4.5
-                            + card.orbs_frost * min(3.0, rem_turns) * 2.2
-                            + card.orbs_lightning * min(3.0, rem_turns) * 2.5
-                            + card.orbs_plasma * min(4.0, rem_turns) * 4.0
-                            + card.heal * 1.1
-                            - card.hp_loss * 1.2
-                            - card.generates_status * 1.5
-                        )
-                        if cost > 0:
-                            val /= max(0.65, float(cost) ** 0.75)
+                        blk_saved = need_block if need_block < blk_est else blk_est
+                        val = blk_saved * 1.45 + dmg_est * 0.90
+                        if not inst.simple:
+                            e_gain = (max(0.0, float(energy - cost)) if card.double_energy else card.energy_gain)
+                            val = (
+                                val + card.poison * long_horizon * 0.85
+                                + card.doom * 0.75
+                                + (card.strength_gain + card.dexterity_gain) * rem_turns * 2.2
+                                + card.vigor_gain * 0.9 + card.aim_gain * 0.9 + card.stretch_gain * 1.1
+                                + card.weak * weak_value * 0.9
+                                + card.vulnerable * 4.0
+                                + card.draw * 4.5
+                                + max(0.0, e_gain - cost) * 7.0
+                                + card.energy_next_turn * 4.5
+                                + card.orbs_frost * short_horizon * 2.2
+                                + card.orbs_lightning * short_horizon * 2.5
+                                + card.orbs_plasma * long_horizon * 4.0
+                                + card.heal * 1.1
+                                - card.hp_loss * 1.2
+                                - card.generates_status * 1.5
+                            )
+                        if cost > 1:
+                            val /= float(cost) ** 0.75
                         # Avoid spending energy on X-cost before playing higher-value cards if energy allows both.
                         if card.x_cost:
                             val *= 0.82
@@ -888,7 +903,6 @@ def simulate_deck_crn(
                     melodies_this_turn.add(tag)
 
                 # Apply damage.
-                amp = (1.0 + vuln_bonus) if enemy_vuln > 0.0 else 1.0
                 eff_hits = x_val if card.hits_x else card.hits
                 if not (card.is_arrow and arrows_ready <= 0):
                     base_s = card.damage_single * (x_val if (card.damage_per_x or card.hits_x) else 1.0)
@@ -897,7 +911,7 @@ def simulate_deck_crn(
                         dmg = (
                             base_s + strength * eff_hits + vigor
                             + (aim * eff_hits if card.is_arrow else 0.0)
-                            + base_a * (1.0 + extra_enemies * 0.7)
+                            + base_a * area_factor
                         ) * amp * p_weak_mult
                         enemy_hp -= max(0.0, dmg)
                         vigor = 0.0

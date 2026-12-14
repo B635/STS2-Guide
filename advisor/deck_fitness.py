@@ -913,10 +913,10 @@ class DeckFitnessPolicy:
         """Build what the first decision would otherwise pay for: every
         character's reward pool and every encounter's walk (ascension 0)."""
 
-        params = self.repository.mechanic_constant(PARAMETERS_KEY)
-        if _parameter_gaps(params):
-            return
-        with self.repository.connect() as connection:
+        with self.repository.catalog_session() as connection:
+            params = self.repository.mechanic_constant(PARAMETERS_KEY)
+            if _parameter_gaps(params):
+                return
             characters = [
                 str(row[0]).split(":", 1)[1] for row in connection.execute(
                     "SELECT entity_key FROM catalog_entities WHERE entity_type = 'characters'"
@@ -927,13 +927,13 @@ class DeckFitnessPolicy:
                     "SELECT entity_key FROM assembly_facts WHERE entity_key LIKE 'encounters:%'"
                 )
             ]
-        for character in characters:
-            self._pool(character)
-        turns = sorted({int(round(float(params["fight_turns"][kind]))) for kind in FIGHT_KINDS})
-        for encounter_id in encounters:
-            for count in turns:
-                _encounter_row(self.repository, encounter_id, count, 0)
-        self._orb_facts()
+            for character in characters:
+                self._pool(character)
+            turns = sorted({int(round(float(params["fight_turns"][kind]))) for kind in FIGHT_KINDS})
+            for encounter_id in encounters:
+                for count in turns:
+                    _encounter_row(self.repository, encounter_id, count, 0)
+            self._orb_facts()
 
     def _relic(self, relic_id: str) -> tuple:
         if relic_id not in self._relics:
@@ -1127,6 +1127,10 @@ class DeckFitnessPolicy:
         ), ()
 
     def recommend(self, request: DecisionRequest) -> Recommendation:
+        with self.repository.catalog_session():
+            return self._recommend(request)
+
+    def _recommend(self, request: DecisionRequest) -> Recommendation:
         context, context_gaps = self.deck_context(request)
         if context is None:
             return self._uncertain(request, context_gaps)
@@ -1139,10 +1143,14 @@ class DeckFitnessPolicy:
         )
         state = request.world.scoring_state()
 
+        evaluated: Dict[tuple, float] = {}
+
         def evaluate(cards: List[Optional[CardProfile]]) -> Fitness:
             capabilities, engine_gaps = deck_capabilities(cards, relics, situation, params)
             gaps.extend(engine_gaps)
-            return fitness(capabilities, needs, params)
+            result = fitness(capabilities, needs, params)
+            evaluated[tuple(map(id, cards))] = result.raw
+            return result
 
         engine_gap_count = len(gaps)
         baseline = evaluate(deck)
@@ -1244,10 +1252,14 @@ class DeckFitnessPolicy:
         scored: Dict[tuple, float] = {}
 
         def score_deck(cards: List[Optional[CardProfile]]) -> float:
-            key = tuple(sorted(map(id, cards)))
+            ordered = tuple(map(id, cards))
+            key = tuple(sorted(ordered))
             if key not in scored:
-                capabilities, _ = deck_capabilities(cards, relics, situation, params)
-                scored[key] = fitness(capabilities, needs, params).raw
+                if ordered in evaluated:
+                    scored[key] = evaluated[ordered]
+                else:
+                    capabilities, _ = deck_capabilities(cards, relics, situation, params)
+                    scored[key] = fitness(capabilities, needs, params).raw
             return scored[key]
 
         # Explanation only (spec 2.8 addendum): which owned cards make each

@@ -11,7 +11,8 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional
@@ -60,12 +61,31 @@ class RelationalRepository:
 
     def __init__(self, database_path: str):
         self.database_path = str(Path(database_path))
+        self._reader = ContextVar("catalog_reader", default=None)
+
+    @contextmanager
+    def catalog_session(self) -> Iterator[sqlite3.Connection]:
+        with self.connect() as connection:
+            token = self._reader.set(connection)
+            try:
+                yield connection
+            finally:
+                self._reader.reset(token)
+
+    def _catalog_connection(self):
+        reader = self._reader.get()
+        return nullcontext(reader) if reader is not None else self.connect()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        path = Path(self.database_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.database_path)
+        try:
+            connection = sqlite3.connect(self.database_path)
+        except sqlite3.OperationalError:
+            parent = Path(self.database_path).parent
+            if parent.exists():
+                raise
+            parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(self.database_path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         try:
@@ -1171,7 +1191,7 @@ class RelationalRepository:
         """Return one valid assembly fact, or None when missing or invalid."""
 
         key = f"{entity_type}:{str(identifier).strip().upper()}"
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             row = connection.execute(
                 "SELECT fact_json, valid FROM assembly_facts WHERE entity_key = ?",
                 (key,),
@@ -1209,7 +1229,7 @@ class RelationalRepository:
         identifier = str(identifier or "").strip()
         if entity_type not in CATALOG_TYPES or not identifier:
             return None
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             row = connection.execute(
                 """
                 SELECT entity_key, payload_json
@@ -1266,7 +1286,7 @@ class RelationalRepository:
         key = str(identifier or "").strip()
         if not key:
             return None
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             row = connection.execute(
                 "SELECT value_json FROM mechanic_constants WHERE constant_key = ?",
                 (key,),
@@ -1282,7 +1302,7 @@ class RelationalRepository:
         encounter = self.find_entity("encounters", identifier)
         if encounter is None:
             return None
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             rows = connection.execute(
                 """
                 SELECT em.ordinal, em.monster_external_id, em.monster_name,
@@ -1427,7 +1447,7 @@ class RelationalRepository:
                     0
                 )
             """
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             rows = connection.execute(
                 f"""
                 SELECT encounter_entity.external_id AS encounter_id,
@@ -1563,7 +1583,7 @@ class RelationalRepository:
     def act_encounter_ids(self, boss_identifiers: Iterable[str]) -> List[str]:
         """Encounters of the act(s) these bosses belong to."""
 
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             keys = self._act_keys_of_bosses(connection, boss_identifiers)
             ids: List[str] = []
             for key in keys:
@@ -1579,7 +1599,7 @@ class RelationalRepository:
     def act_index(self, boss_identifiers: Iterable[str]) -> Optional[int]:
         """Index of the act these bosses belong to (0 for the first act)."""
 
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             indexes = set()
             for key in self._act_keys_of_bosses(connection, boss_identifiers):
                 payload = connection.execute(
@@ -1595,7 +1615,7 @@ class RelationalRepository:
         """(card id, rarity) of a character's common, uncommon and rare cards."""
 
         rarities = {"common": "common", "uncommon": "uncommon", "rare": "rare"}
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             rows = connection.execute(
                 "SELECT external_id, payload_json FROM catalog_entities WHERE entity_type = 'cards'"
             ).fetchall()
@@ -1648,7 +1668,7 @@ class RelationalRepository:
         if not identifiers:
             return []
         placeholders = ", ".join("?" for _ in identifiers)
-        with self.connect() as connection:
+        with self._catalog_connection() as connection:
             acts = connection.execute(
                 f"""
                 SELECT DISTINCT act_key FROM act_entity_memberships
