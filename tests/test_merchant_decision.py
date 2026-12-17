@@ -336,6 +336,178 @@ class MerchantPolicyTests(unittest.TestCase):
             if row.score is not None:
                 self.assertTrue(math.isfinite(row.score) and 0 <= row.score <= 100)
 
+    def test_act2_cards_rejected_by_free_card_reward_are_never_recommended_to_buy_in_shop(self):
+        import json
+
+        view = copy.deepcopy(self.view)
+        view["state"].update(
+            act=2,
+            floor=22,
+            gold=400,
+            hp=60,
+            max_hp=80,
+            deck=[
+                card("STRIKE_IRONCLAD", 4),
+                card("DEFEND_IRONCLAD", 4),
+                card("BASH", 1, upgrades=1),
+                card("SHRUG_IT_OFF", 2),
+                card("POMMEL_STRIKE", 2),
+            ],
+            relics=[],
+            relic_states=[],
+            potions=[],
+        )
+        world = world_request(view).world
+        knowledge = json.loads((ROOT / "data" / "knowledge.json").read_text(encoding="utf-8"))
+        ironclad_cards = [
+            c["id"] for c in knowledge["cards"]
+            if c.get("color") == "ironclad" and c.get("type_key") in ("Attack", "Skill", "Power")
+        ]
+        rejected_count = 0
+        positive_delta_rejected = 0
+        shop_buys = []
+        for cid in ironclad_cards:
+            reward = self.policy.fitness_policy.recommend(DecisionRequest.create(
+                decision_id=f"act2:card_reward:{cid}",
+                decision_type="card_reward",
+                world=world,
+                candidates=[
+                    DecisionCandidate.create(f"0:{cid}", {"candidate_kind": "card_reward", "card": cid, "upgrades": 0}, label=cid),
+                    DecisionCandidate.create("skip", {"candidate_kind": "skip"}, label="skip"),
+                ],
+            ))
+            if reward.recommended_candidate_id != "skip":
+                continue
+            rejected_count += 1
+            for price in (0, 50, 75):
+                shop = self.policy.recommend(DecisionRequest.create(
+                    decision_id=f"act2:card_reward:{cid}",
+                    decision_type=MERCHANT_CHOICE,
+                    world=world,
+                    candidates=[
+                        _candidate("buy", "card", entity_id=cid, price=price),
+                        _candidate("leave", "leave"),
+                    ],
+                ))
+                buy = self.row(shop, "buy")
+                leave = self.row(shop, "leave")
+                codes = [f["code"] for f in buy.factors]
+                self.assertIn("merchant:deck", codes)
+                self.assertIn("merchant:below_pick_margin", codes)
+                if price == 0:
+                    deck_delta = next(f["delta"] for f in buy.factors if f["code"] == "merchant:deck")
+                    if deck_delta > 0.0:
+                        positive_delta_rejected += 1
+                        self.assertEqual(buy.score, leave.score)
+                        self.assertEqual(shop.recommended_candidate_id, "leave")
+                        self.assertEqual(leave.rank, 1)
+                if shop.recommended_candidate_id == "buy":
+                    shop_buys.append((cid, price, buy.score, leave.score))
+        self.assertGreaterEqual(rejected_count, 54)
+        self.assertGreater(positive_delta_rejected, 0)
+        self.assertEqual(shop_buys, [])
+
+    def test_pick_margin_gate_does_not_affect_relics_potions_removal_or_event_add_card(self):
+        from advisor.event_policy import EVENT_OPTION, EventPolicy
+
+        deck = [*STARTER, card("DOUBT")]
+        shop = self.recommend([
+            _candidate("relic", "relic", entity_id="ANCHOR", price=150),
+            _candidate("potion", "potion", entity_id="FIRE_POTION", price=50),
+            _candidate("remove", "card_removal", price=75, deck_edit_targets=_targets(deck)),
+            _candidate("leave", "leave"),
+        ], deck=deck)
+        for cid in ("relic", "potion", "remove", "leave"):
+            codes = [f["code"] for f in self.row(shop, cid).factors]
+            self.assertNotIn("merchant:below_pick_margin", codes)
+
+        event = EventPolicy(self.repository).recommend(DecisionRequest.create(
+            decision_id="event:add_card",
+            decision_type=EVENT_OPTION,
+            world=self.world(),
+            candidates=[
+                DecisionCandidate.create("take", {
+                    "candidate_kind": "event_option",
+                    "event_id": "TEST_EVENT",
+                    "page_id": "PAGE_0123456789ABCDEF",
+                    "option_id": "TEST_EVENT.pages.INITIAL.options.TAKE",
+                    "costs": [],
+                    "effects": [{
+                        "kind": "add_card", "amount": 1, "entity_type": "cards",
+                        "entity_id": "ANGER", "target_mode": "specific",
+                        "source_code": "catalog:event_effect_fixture",
+                    }],
+                }, label="拿牌"),
+                DecisionCandidate.create("leave", {"candidate_kind": "leave", "costs": []}, label="离开"),
+            ],
+        ))
+        for row in event.candidates:
+            self.assertNotIn("merchant:below_pick_margin", [f["code"] for f in row.factors])
+
+    def test_shop_card_offer_applies_enchantment_and_history_requests_preserves_modifiers(self):
+        import json
+        from advisor.history_requests import rarities, shop_request
+
+        view = copy.deepcopy(self.view)
+        view["state"].update(
+            character="DEFECT",
+            act=1,
+            floor=10,
+            gold=300,
+            hp=60,
+            max_hp=80,
+            deck=[
+                card("STRIKE_DEFECT", 4),
+                card("DEFEND_DEFECT", 4),
+                card("ZAP"),
+                card("DUALCAST"),
+                card("COOLHEADED", 2),
+                card("LEAP"),
+            ],
+            relics=["CRACKED_CORE"],
+            relic_states=[{"relic": "CRACKED_CORE", "display_amount": None, "stack_count": 1, "status": "NORMAL"}],
+            potions=[],
+        )
+        world = world_request(view).world
+        result = self.policy.recommend(DecisionRequest.create(
+            decision_id="merchant:enchant:1",
+            decision_type=MERCHANT_CHOICE,
+            world=world,
+            candidates=[
+                _candidate("plain", "card", entity_id="GO_FOR_THE_EYES", price=50),
+                _candidate("sharp", "card", entity_id="GO_FOR_THE_EYES", price=50, enchantment="SHARP", enchantment_amount=8),
+                _candidate("afflicted", "card", entity_id="BALL_LIGHTNING", price=50, affliction="ENTANGLED"),
+                _candidate("leave", "leave"),
+            ],
+        ))
+        self.assertGreater(self.row(result, "sharp").score, self.row(result, "plain").score)
+        self.assertIn("card_instance_modifier_unmodeled:BALL_LIGHTNING", self.row(result, "afflicted").data_gaps)
+
+        knowledge = json.loads((ROOT / "data" / "knowledge.json").read_text(encoding="utf-8"))
+        row = {
+            "run": "hist-ench",
+            "floor": 10,
+            "gold_before": 300,
+            "removals_before": 0,
+            "scoring_view": view,
+            "offers": {
+                "cards": [
+                    {"card": "GO_FOR_THE_EYES", "upgrades": 0, "enchantment": "SHARP", "enchantment_amount": 8},
+                    {"card": "BALL_LIGHTNING", "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": "ENTANGLED"},
+                    {"card": "LEAP", "upgrades": 0},
+                ],
+                "relics": [],
+                "potions": [],
+            },
+        }
+        req = shop_request(row, rarities(knowledge))
+        by_id = {c.candidate_id: c for c in req.candidates}
+        self.assertEqual(by_id["card:0:GO_FOR_THE_EYES"].payload.get("enchantment"), "SHARP")
+        self.assertEqual(by_id["card:0:GO_FOR_THE_EYES"].payload.get("enchantment_amount"), 8)
+        self.assertEqual(by_id["card:1:BALL_LIGHTNING"].payload.get("affliction"), "ENTANGLED")
+        self.assertNotIn("enchantment", by_id["card:2:LEAP"].payload)
+        self.assertNotIn("affliction", by_id["card:2:LEAP"].payload)
+
 
 if __name__ == "__main__":
     unittest.main()

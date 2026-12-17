@@ -150,7 +150,7 @@ export function flagCard(detail: DecisionDetail, result: FlagResult | undefined,
 export function renderReport(pre: Prepass, explained: FlagResult[], summary: Summary, meta: ReportMeta): string {
   const s = pre.summary;
   const results = new Map(explained.map((r) => [r.flag, r]));
-  const shown = pre.flags.filter((d) => results.get(d.id)?.status === "verified");
+  const shown = pre.flags.filter((d) => d.evidence_grade !== "C" && results.get(d.id)?.status === "verified");
   const dropped = explained.filter((r) => r.status !== "verified").map((r) => r.flag);
   const rate = s.agreement.rate === null ? "-" : `${Math.round(s.agreement.rate * 100)}%`;
   const skippedCount = Object.values(s.decisions_skipped).reduce((a, b) => a + b, 0);
@@ -175,12 +175,15 @@ export function renderReport(pre: Prepass, explained: FlagResult[], summary: Sum
   const rows = pre.decisions.decisions
     .map((d) => {
       const chosenLabel = d.chosen_name ?? (d.chosen === "bought_unscored" ? "已购买（未计分项）" : d.chosen ?? "-");
+      const isGradeC = d.evidence_grade === "C";
+      const effectiveTier = isGradeC ? null : d.tier;
+      const effectiveGap = isGradeC ? null : d.gap;
       const tier =
-        d.tier === 1
+        effectiveTier === 1
           ? "值得想一想"
-          : d.tier === 2
+          : effectiveTier === 2
             ? `不同（${notStrictLabel(d.not_strict_because)}）`
-            : d.tier === 0
+            : effectiveTier === 0
               ? d.chosen !== d.engine_top
                 ? d.kind === "shop"
                   ? "一致（均选择消费，具体购买项不同）"
@@ -190,7 +193,7 @@ export function renderReport(pre: Prepass, explained: FlagResult[], summary: Sum
       const evCell = d.evidence_grade
         ? `${evidenceBadge(d.evidence_grade, d.evidence_reason)}${d.evidence_reason ? `<span class="ev-reason">${esc(d.evidence_reason)}</span>` : ""}`
         : "-";
-      return `<tr class="t${d.tier ?? "x"}"${d.evidence_grade ? ` data-evidence="${esc(d.evidence_grade)}"` : ""}><td>${d.floor}</td><td>${esc(KIND_LABELS[d.kind])}</td><td>${esc(chosenLabel)}</td><td>${esc(d.engine_top_name ?? "-")}</td><td>${d.gap ?? ""}</td><td>${esc(tier)}</td><td>${evCell}</td></tr>`;
+      return `<tr class="t${effectiveTier ?? "x"}"${d.evidence_grade ? ` data-evidence="${esc(d.evidence_grade)}"` : ""}><td>${d.floor}</td><td>${esc(KIND_LABELS[d.kind])}</td><td>${esc(chosenLabel)}</td><td>${esc(d.engine_top_name ?? "-")}</td><td>${effectiveGap ?? ""}</td><td>${esc(tier)}</td><td>${evCell}</td></tr>`;
     })
     .join("\n");
   const skipped = pre.decisions.skipped

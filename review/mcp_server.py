@@ -73,11 +73,14 @@ def list_decisions(run_id: str) -> dict:
     for d in review.decisions.values():
         r = d.record
         names = {o["id"]: o["name"] for o in r["options"]}
+        is_grade_c = r.get("evidence_grade") == "C"
         rows.append({
             "id": r["id"], "kind": r["kind"], "floor": r["floor"], "act": r["act"],
             "chosen": r["chosen"], "chosen_name": names.get(r["chosen"]),
             "engine_top": r["engine_top"], "engine_top_name": names.get(r["engine_top"]),
-            "confidence": r["confidence"], "tier": r["tier"], "gap": r["gap"],
+            "confidence": r["confidence"],
+            "tier": None if is_grade_c else r["tier"],
+            "gap": None if is_grade_c else r["gap"],
             "not_strict_because": r["not_strict_because"],
             "evidence_grade": r["evidence_grade"],
             "evidence_reason": r["evidence_reason"],

@@ -3002,3 +3002,138 @@ class Wave1ASettlementConservationTests(unittest.TestCase):
         _, with_stardust, _ = self.run_engine([spear, stardust], [dr])
         _, with_defend, _ = self.run_engine([spear, defend], [dr])
         self.assertGreater(with_stardust["frontload"], with_defend["frontload"])
+
+
+class Wave1BCandidateModifierAndSharedGapTests(unittest.TestCase):
+    """Unified candidate enchantment/affliction resolution and shared_gaps partitioning (TASK-032 Wave 1B)."""
+
+    @classmethod
+    def setUpClass(cls):
+        DeckFitnessPolicyTests.setUpClass()
+        cls.repository = DeckFitnessPolicyTests.repository
+        cls.policy = DeckFitnessPolicy(cls.repository)
+
+    @classmethod
+    def tearDownClass(cls):
+        DeckFitnessPolicyTests.tearDownClass()
+
+    def _defect_world(self, *, relics=None, capture_warnings=None):
+        import copy
+        from advisor.golden_set import load_golden_set, world_request
+
+        view = copy.deepcopy(load_golden_set()[0]["scoring_view"])
+        rs = list(relics) if relics is not None else ["CRACKED_CORE"]
+        view["state"].update(
+            character="DEFECT",
+            act=1,
+            floor=10,
+            hp=60,
+            max_hp=80,
+            deck=[
+                {"card": "STRIKE_DEFECT", "count": 4, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+                {"card": "DEFEND_DEFECT", "count": 4, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+                {"card": "ZAP", "count": 1, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+                {"card": "DUALCAST", "count": 1, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+                {"card": "COOLHEADED", "count": 2, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+                {"card": "LEAP", "count": 1, "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": None, "affliction_amount": None},
+            ],
+            relics=rs,
+            relic_states=[{"relic": r, "display_amount": None, "stack_count": 1, "status": "NORMAL"} for r in rs],
+            potions=[],
+            capture_warnings=list(capture_warnings or ()),
+        )
+        return world_request(view).world
+
+    @staticmethod
+    def _row(result, cid):
+        return next(c for c in result.candidates if c.candidate_id == cid)
+
+    def test_candidate_sharp_enchantment_lifts_go_for_the_eyes_above_plain_and_boost_away(self):
+        world = self._defect_world()
+        result = self.policy.recommend(DecisionRequest.create(
+            decision_id="wave1b:sharp",
+            decision_type="card_reward",
+            world=world,
+            candidates=[
+                DecisionCandidate.create("plain", {"candidate_kind": "card_reward", "card": "GO_FOR_THE_EYES", "upgrades": 0}, label="GO_FOR_THE_EYES"),
+                DecisionCandidate.create("sharp", {"candidate_kind": "card_reward", "card": "GO_FOR_THE_EYES", "upgrades": 0, "enchantment": "SHARP", "enchantment_amount": 8}, label="GO_FOR_THE_EYES"),
+                DecisionCandidate.create("boost", {"candidate_kind": "card_reward", "card": "BOOST_AWAY", "upgrades": 0}, label="BOOST_AWAY"),
+                DecisionCandidate.create("skip", {"candidate_kind": "skip"}, label="skip"),
+            ],
+        ))
+        plain = self._row(result, "plain")
+        sharp = self._row(result, "sharp")
+        boost = self._row(result, "boost")
+        self.assertGreater(sharp.score, plain.score + 1.5)
+        self.assertGreater(sharp.score, boost.score)
+        self.assertEqual(result.recommended_candidate_id, "sharp")
+
+    def test_candidate_swift_enchantment_differs_from_plain_and_enters_partly_scored(self):
+        world = self._defect_world()
+        result = self.policy.recommend(DecisionRequest.create(
+            decision_id="wave1b:swift",
+            decision_type="card_reward",
+            world=world,
+            candidates=[
+                DecisionCandidate.create("plain", {"candidate_kind": "card_reward", "card": "BALL_LIGHTNING", "upgrades": 0}, label="BALL_LIGHTNING"),
+                DecisionCandidate.create("swift", {"candidate_kind": "card_reward", "card": "BALL_LIGHTNING", "upgrades": 0, "enchantment": "SWIFT", "enchantment_amount": 1}, label="BALL_LIGHTNING"),
+                DecisionCandidate.create("skip", {"candidate_kind": "skip"}, label="skip"),
+            ],
+        ))
+        plain = self._row(result, "plain")
+        swift = self._row(result, "swift")
+        self.assertEqual(plain.data_gaps, ())
+        self.assertEqual(plain.dimensions["data_completeness"], 1.0)
+        self.assertIn("enchantment_unsupported:BALL_LIGHTNING:card_played", swift.data_gaps)
+        self.assertEqual(swift.dimensions["data_completeness"], 0.0)
+        self.assertTrue(any(f["code"] == "unmodeled_mechanic" for f in swift.factors))
+        self.assertEqual(result.confidence, "low")
+
+    def test_candidate_unknown_enchantment_affliction_and_molten_egg_order(self):
+        base_world = self._defect_world()
+        egg_world = self._defect_world(relics=["CRACKED_CORE", "MOLTEN_EGG"])
+        c_plain = DecisionCandidate.create("plain", {"candidate_kind": "card_reward", "card": "GO_FOR_THE_EYES", "upgrades": 0}, label="GO_FOR_THE_EYES")
+        c_sharp = DecisionCandidate.create("sharp", {"candidate_kind": "card_reward", "card": "GO_FOR_THE_EYES", "upgrades": 0, "enchantment": "SHARP", "enchantment_amount": 8}, label="GO_FOR_THE_EYES")
+        c_unknown = DecisionCandidate.create("unknown_ench", {"candidate_kind": "card_reward", "card": "BALL_LIGHTNING", "upgrades": 0, "enchantment": "UNKNOWN_ENCH", "enchantment_amount": 1}, label="BALL_LIGHTNING")
+        c_afflicted = DecisionCandidate.create("afflicted", {"candidate_kind": "card_reward", "card": "BALL_LIGHTNING", "upgrades": 0, "affliction": "ENTANGLED"}, label="BALL_LIGHTNING")
+        c_skip = DecisionCandidate.create("skip", {"candidate_kind": "skip"}, label="skip")
+
+        no_egg = self.policy.recommend(DecisionRequest.create(
+            decision_id="wave1b:egg", decision_type="card_reward", world=base_world,
+            candidates=[c_plain, c_sharp, c_unknown, c_afflicted, c_skip],
+        ))
+        with_egg = self.policy.recommend(DecisionRequest.create(
+            decision_id="wave1b:egg", decision_type="card_reward", world=egg_world,
+            candidates=[c_plain, c_sharp, c_skip],
+        ))
+        self.assertIn("enchantment_fact_missing:BALL_LIGHTNING", self._row(no_egg, "unknown_ench").data_gaps)
+        self.assertIn("card_instance_modifier_unmodeled:BALL_LIGHTNING", self._row(no_egg, "afflicted").data_gaps)
+        self.assertEqual(self._row(no_egg, "unknown_ench").dimensions["data_completeness"], 0.0)
+        self.assertEqual(self._row(no_egg, "afflicted").dimensions["data_completeness"], 0.0)
+
+        egg_plain = self._row(with_egg, "plain").score
+        egg_sharp = self._row(with_egg, "sharp").score
+        base_sharp = self._row(no_egg, "sharp").score
+        # MOLTEN_EGG upgrades GO_FOR_THE_EYES AND keeps SHARP +8 on top of the upgrade.
+        self.assertGreater(egg_sharp, egg_plain)
+        self.assertGreater(egg_sharp, base_sharp)
+
+    def test_shared_gaps_partitioned_from_unrelated_third_candidate_local_gaps(self):
+        world = self._defect_world(capture_warnings=["relic_counter_missing"])
+        result = self.policy.recommend(DecisionRequest.create(
+            decision_id="wave1b:shared-gaps",
+            decision_type="card_reward",
+            world=world,
+            candidates=[
+                DecisionCandidate.create("clean", {"candidate_kind": "card_reward", "card": "BALL_LIGHTNING", "upgrades": 0}, label="BALL_LIGHTNING"),
+                DecisionCandidate.create("local_gap", {"candidate_kind": "card_reward", "card": "LEAP", "upgrades": 0, "affliction": "ENTANGLED"}, label="LEAP"),
+                DecisionCandidate.create("skip", {"candidate_kind": "skip"}, label="skip"),
+            ],
+        ))
+        shared = result.payload["shared_gaps"]
+        self.assertEqual(len(shared), len(set(shared)))
+        self.assertIn("capture_warning:relic_counter_missing", shared)
+        self.assertNotIn("card_instance_modifier_unmodeled:LEAP", shared)
+        self.assertIn("card_instance_modifier_unmodeled:LEAP", result.data_gaps)
+        self.assertIn("card_instance_modifier_unmodeled:LEAP", self._row(result, "local_gap").data_gaps)
+        self.assertEqual(self._row(result, "clean").data_gaps, ())

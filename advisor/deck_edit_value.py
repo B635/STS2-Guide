@@ -149,7 +149,17 @@ class DeckUpgradeValuer(_DeckEditValuer):
         context, context_gaps = self._context_result
         if context is None:
             value = _upgrade_value(card)
-            gaps = ("deck_edit:upgrade_delta_unknown", *context_gaps) if value is None else ()
+            if value is None:
+                gaps = tuple(dict.fromkeys((
+                    "deck_edit:upgrade_delta_unknown",
+                    "deck_edit:upgrade_static_fallback",
+                    *context_gaps,
+                )))
+            else:
+                gaps = tuple(dict.fromkeys((
+                    "deck_edit:upgrade_static_fallback",
+                    *context_gaps,
+                )))
             return DeckEditOpportunity("upgrade", card_id, value, gaps)
 
         index, entry = positions[0]
@@ -488,7 +498,9 @@ def apply_opportunity(
         if opportunity.data_gaps:
             draft.add(
                 "unmodeled_mechanic", 0.0,
-                "部分信息尚未计入评分，分数只反映已计入的部分。", "data_completeness",
+                "部分信息尚未计入评分，分数只反映已计入的部分。" if opportunity.contextual
+                else "缺少局面信息，仅按静态效果估算升级收益。",
+                "data_completeness",
             )
     else:
         draft.factors.append(factor(

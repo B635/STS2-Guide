@@ -55,6 +55,18 @@ EVIDENCE_B_LOW_CLAUSE = "引擎置信度低"
 EVIDENCE_C = "缺少关键状态或未完成评分，不作失误评价"
 C_REASONS = frozenset({"choice_not_scored", "engine_no_pick", "choice_unknown"})
 C_STATUSES = frozenset({"uncertain", "insufficient_data"})
+GRADE_A_ALLOWED_SHARED_GAPS = frozenset({
+    "next_act_needs_from_pools",
+    "next_act_fight_mix_from_finished_map",
+    "fact_unknowable:powers:DOOM",
+})
+
+
+def is_grade_a_allowed_shared_gap(gap: str) -> bool:
+    """Exact whitelist of shared-context gaps that may still keep Grade A."""
+
+    text = str(gap or "")
+    return text.startswith("encounter_pool_partial:") or text in GRADE_A_ALLOWED_SHARED_GAPS
 
 
 class ReviewError(ValueError):
@@ -131,7 +143,7 @@ def _tier(options: List[dict], top: Optional[str], chosen: Optional[str], confid
     by_id = {o["id"]: o for o in options}
     a, b = by_id.get(top), by_id.get(chosen)
     if a is None or b is None or a["deck_score"] is None or b["deck_score"] is None:
-        return 2, None, ["choice_not_scored"]
+        return None, None, ["choice_not_scored"]
     gap = round(a["deck_score"] - b["deck_score"], 2)
     reasons = []
     if not (a["fully_scored"] and b["fully_scored"]):
@@ -159,10 +171,16 @@ def _evidence(record: Mapping) -> tuple:
         if cid not in seen_ids and cid in by_id:
             seen_ids.add(cid)
             compared.append(by_id[cid])
-    gaps = [g for o in compared for g in o.get("gaps") or ()]
+    local_gaps = [str(g) for o in compared for g in o.get("gaps") or () if g]
+    shared_gaps = [str(g) for g in record.get("shared_gaps") or () if g]
+    substantive_shared = [g for g in shared_gaps if not is_grade_a_allowed_shared_gap(g)]
+    relevant_gaps = [*local_gaps, *substantive_shared]
     has_unmodeled = any(not o.get("fully_scored", True) for o in compared)
-    has_fallback = ("static_fallback" in policy_status) or any("static_fallback" in g for g in gaps)
-    has_non_fallback_gap = any("static_fallback" not in g for g in gaps) or (has_unmodeled and not has_fallback)
+    has_fallback = ("static_fallback" in policy_status) or any("static_fallback" in g for g in relevant_gaps)
+    has_non_fallback_gap = (
+        any("static_fallback" not in g for g in relevant_gaps)
+        or (has_unmodeled and not has_fallback)
+    )
     clauses = []
     if record.get("kind") == "shop":
         clauses.append(EVIDENCE_B_SHOP_CLAUSE)
@@ -178,17 +196,18 @@ def _evidence(record: Mapping) -> tuple:
 
 
 def _grade(record: dict) -> None:
-    """Attach the evidence grade; only A may be tier 1, B caps at tier 2, C is never tier 1."""
+    """Attach the evidence grade; only A may be tier 1, B caps at tier 2, C is never judged."""
 
     grade, reason = _evidence(record)
     record.update(evidence_grade=grade, evidence_reason=reason)
     reasons = list(record.get("not_strict_because") or ())
     if grade == "C":
-        if record.get("tier") == 1:
-            record["tier"] = None
-            record["gap"] = None
-            if not reasons:
-                reasons.append("evidence_not_a")
+        record["tier"] = None
+        record["gap"] = None
+        if "buy_or_leave_agree" in record:
+            record["buy_or_leave_agree"] = None
+        if not reasons:
+            reasons.append("evidence_not_a")
         record["not_strict_because"] = reasons
         return
     if grade == "B":
@@ -284,11 +303,17 @@ class RunReview:
 
     def _base(self, decision: Decision, rec, request) -> dict:
         state = decision.view["state"]
+        payload_shared = (rec.payload or {}).get("shared_gaps")
+        shared_gaps = list(dict.fromkeys((
+            *(str(g) for g in (payload_shared or ()) if g),
+            *(str(g) for g in rec.data_gaps if str(g).startswith("capture_warning:")),
+        )))
         return {
             "id": decision.id, "kind": decision.kind, "floor": decision.floor, "act": decision.act,
             "hp": state["hp"], "max_hp": state["max_hp"], "gold": state["gold"],
             "engine_top": rec.recommended_candidate_id, "confidence": rec.confidence, "policy_status": rec.status,
             "pick_margin": _pick_margin(self.engine.params, decision.act),
+            "shared_gaps": shared_gaps,
             "options": _option_rows(rec, self.engine, _candidate_kinds(request)),
         }
 
@@ -425,9 +450,12 @@ class RunReview:
     # ---------------------------------------------------------------- views
     def summary(self) -> dict:
         records = [d.record for d in self.decisions.values()]
-        judged = [r for r in records if r["tier"] is not None]
+        judged = [r for r in records if r["tier"] is not None and r.get("evidence_grade") != "C"]
         agree = sum(r["tier"] == 0 for r in judged)
-        flags = sorted((r for r in records if r["tier"] == 1), key=lambda r: (-r["gap"], r["floor"]))
+        flags = sorted(
+            (r for r in records if r["tier"] == 1 and r.get("evidence_grade") == "A"),
+            key=lambda r: (-r["gap"], r["floor"]),
+        )
         players = self.run["players"][0]
         last_floor = max((d.floor for d in self.decisions.values()), default=0)
         return {
@@ -446,7 +474,7 @@ class RunReview:
             "agreement": {"agree": agree, "judged": len(judged),
                           "rate": round(agree / len(judged), 3) if judged else None},
             "tier1": [r["id"] for r in flags],
-            "tier2": [r["id"] for r in records if r["tier"] == 2],
+            "tier2": [r["id"] for r in records if r["tier"] == 2 and r.get("evidence_grade") != "C"],
             "evidence_counts": {
                 "A": sum(r["evidence_grade"] == "A" for r in records),
                 "B": sum(r["evidence_grade"] == "B" for r in records),

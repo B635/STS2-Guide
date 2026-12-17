@@ -72,6 +72,7 @@ export function subjectOf(detail: DecisionDetail): Subject | NoSubject {
   const top = detail.engine_top, chosen = detail.chosen;
   if (!top) return { relation: "none", reason: "engine_no_pick" };
   if (!chosen) return { relation: "none", reason: "choice_unknown" };
+  if (detail.evidence_grade === "C") return { relation: "none", reason: "choice_not_scored" };
   const scored = (id: string) => detail.options.some((o) => o.id === id && o.deck_score !== null);
   let subject: Subject;
   if (top !== chosen) {

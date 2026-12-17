@@ -16,9 +16,13 @@ export interface Prepass {
 export async function prepass(engine: Engine, runPath: string): Promise<Prepass> {
   const summary = await engine.callParsed("review_run", { path: runPath }, RunSummary);
   const decisions = await engine.callParsed("list_decisions", { run_id: summary.run_id }, DecisionList);
+  const gradeById = new Map(decisions.decisions.map((d) => [d.id, d.evidence_grade]));
   const flags: DecisionDetail[] = [];
   for (const id of summary.tier1.slice(0, MAX_FLAGS)) {
-    flags.push(await engine.callParsed("get_decision", { run_id: summary.run_id, decision_id: id }, DecisionDetail));
+    if (gradeById.get(id) === "C") continue;
+    const detail = await engine.callParsed("get_decision", { run_id: summary.run_id, decision_id: id }, DecisionDetail);
+    if (detail.evidence_grade === "C") continue;
+    flags.push(detail);
   }
   return { summary, decisions, flags };
 }

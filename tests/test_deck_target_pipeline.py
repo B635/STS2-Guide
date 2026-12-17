@@ -65,7 +65,10 @@ class DeckTargetPipelineTests(unittest.TestCase):
         recommendation = result["recommendation"]
         self.assertEqual(recommendation["status"], "recommend")
         self.assertEqual(recommendation["recommended_candidate_id"], "rest:SMITH")
-        self.assertFalse(recommendation["data_gaps"])
+        self.assertEqual(
+            [g for g in recommendation["data_gaps"] if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_target_change_updates_same_decision_not_cached_score(self):
         processor = RealtimeEventProcessor(self.repository)
@@ -203,7 +206,10 @@ class DeckTargetPipelineTests(unittest.TestCase):
         self._close_parent(processor, parent)
         result = processor.process(self._child(parent, sorted(cards)))
         self.assertEqual(result["recommendation"]["status"], "recommend")
-        self.assertFalse(result["recommendation"]["data_gaps"])
+        self.assertEqual(
+            [g for g in result["recommendation"]["data_gaps"] if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_ineligible_child_entries_are_not_legal_targets(self):
         parent = self._event()
@@ -214,7 +220,10 @@ class DeckTargetPipelineTests(unittest.TestCase):
         child["candidates"][1].update(eligible=False, unavailable_reason="unavailable")
         result = processor.process(GameStateEvent.model_validate(child))
         self.assertEqual(result["recommendation"]["status"], "recommend")
-        self.assertFalse(result["recommendation"]["data_gaps"])
+        self.assertEqual(
+            [g for g in result["recommendation"]["data_gaps"] if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_legacy_unknown_parent_targets_do_not_disable_actual_child(self):
         parent = self._event(None)
@@ -223,7 +232,10 @@ class DeckTargetPipelineTests(unittest.TestCase):
         self._close_parent(processor, parent)
         result = processor.process(self._child(parent, [("DEFEND_IRONCLAD", 0)]))
         self.assertEqual(result["recommendation"]["status"], "recommend")
-        self.assertFalse(result["recommendation"]["data_gaps"])
+        self.assertEqual(
+            [g for g in result["recommendation"]["data_gaps"] if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_merchant_removal_child_uses_same_parent_consistency_rule(self):
         payload = self._event().model_dump(mode="json")

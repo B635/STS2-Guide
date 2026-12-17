@@ -408,6 +408,10 @@ def finalize_recommendation(
         ),
         key=lambda draft: (
             -float(draft.score),
+            not (
+                str(draft.candidate.payload.get("candidate_kind") or "").strip() == "leave"
+                or draft.candidate.candidate_id == "leave"
+            ),
             draft.tie_break,
             int(draft.candidate.display_index or 0),
         ),

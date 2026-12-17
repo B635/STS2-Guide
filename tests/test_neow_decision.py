@@ -58,11 +58,22 @@ class NeowPolicyTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
-    def request(self, candidates, *, gold=99, hp=80, decision="neow:run:1"):
+    def request(self, candidates, *, gold=99, hp=80, decision="neow:run:1", relics=None, capture_warnings=None):
         view = copy.deepcopy(self.view)
-        view["state"].update(deck=STARTER, gold=gold, hp=hp, max_hp=80, relics=["BURNING_BLOOD"],
-                             relic_states=[{"relic": "BURNING_BLOOD", "display_amount": None,
-                                            "stack_count": 1, "status": "NORMAL"}], potions=[])
+        owned_relics = list(relics) if relics is not None else ["BURNING_BLOOD"]
+        view["state"].update(
+            deck=STARTER,
+            gold=gold,
+            hp=hp,
+            max_hp=80,
+            relics=owned_relics,
+            relic_states=[
+                {"relic": r, "display_amount": None, "stack_count": 1, "status": "NORMAL"}
+                for r in owned_relics
+            ],
+            potions=[],
+            capture_warnings=list(capture_warnings or ()),
+        )
         return DecisionRequest.create(
             decision_id=decision, decision_type=NEOW_BLESSING, world=world_request(view).world,
             candidates=candidates,
@@ -136,6 +147,45 @@ class NeowPolicyTests(unittest.TestCase):
             self.policy.recommend(DecisionRequest.create(
                 decision_id="x", decision_type="card_reward", world=request.world, candidates=request.candidates,
             ))
+
+    def test_confidence_downgrades_to_low_on_capture_warning_pen_nib_and_missing_relic(self):
+        clean = self.policy.recommend(self.request([
+            option(0, "GOLDEN_PEARL"), option(1, "NUTRITIOUS_OYSTER"),
+        ]))
+        self.assertEqual(clean.confidence, "medium")
+
+        with_warning = self.policy.recommend(self.request(
+            [option(0, "GOLDEN_PEARL"), option(1, "NUTRITIOUS_OYSTER")],
+            capture_warnings=["relic_state_missing"],
+        ))
+        self.assertEqual(with_warning.confidence, "low")
+        self.assertIn("capture_warning:relic_state_missing", with_warning.data_gaps)
+
+        owned_pen_nib = self.policy.recommend(self.request(
+            [option(0, "GOLDEN_PEARL"), option(1, "NUTRITIOUS_OYSTER")],
+            relics=["BURNING_BLOOD", "PEN_NIB"],
+        ))
+        self.assertEqual(owned_pen_nib.confidence, "low")
+        self.assertTrue(any("PEN_NIB" in g for g in owned_pen_nib.data_gaps))
+
+        close_pen_nib = self.policy.recommend(self.request([
+            option(0, "PEN_NIB"), option(1, "NUTRITIOUS_OYSTER"),
+        ]))
+        self.assertEqual(close_pen_nib.confidence, "low")
+        self.assertTrue(any("PEN_NIB" in g for g in close_pen_nib.data_gaps))
+
+        owned_missing_relic = self.policy.recommend(self.request(
+            [option(0, "GOLDEN_PEARL"), option(1, "NUTRITIOUS_OYSTER")],
+            relics=["BURNING_BLOOD", "NOT_A_RELIC"],
+        ))
+        self.assertEqual(owned_missing_relic.confidence, "low")
+        self.assertIn("relic_fact_missing:NOT_A_RELIC", owned_missing_relic.data_gaps)
+
+        offered_missing_relic = self.policy.recommend(self.request([
+            option(0, "GOLDEN_PEARL"), option(1, "NOT_A_RELIC"),
+        ]))
+        self.assertEqual(offered_missing_relic.status, "uncertain")
+        self.assertEqual(offered_missing_relic.confidence, "low")
 
 
 SCISSORS_ID = "event:PRECISE_SCISSORS_TEST"

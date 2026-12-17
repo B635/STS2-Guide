@@ -105,7 +105,10 @@ class DeckTargetEligibilityTests(unittest.TestCase):
             deck=[{"card": "STRIKE_IRONCLAD"}, {"card": "BASH"},
                   {"card": "NOT_IN_CATALOG"}],
         )
-        self.assertEqual(result.data_gaps, ())
+        self.assertEqual(
+            [g for g in result.data_gaps if g.startswith(("deck_edit:", "unknown_card:"))],
+            ["deck_edit:upgrade_static_fallback"],
+        )
         self.assertIsNotNone(result.candidates[0].score)
 
     def test_parent_target_set_rejects_invalid_or_mismatched_instances(self):
@@ -161,7 +164,10 @@ class DeckTargetEligibilityTests(unittest.TestCase):
         known = self._recommend("upgrade", child=True, upgrades=0)
         self.assertIsNone(unknown.candidates[0].score)
         self.assertIn("deck_edit:target_upgrades_unknown", unknown.data_gaps)
-        self.assertEqual(known.data_gaps, ())
+        self.assertEqual(
+            [g for g in known.data_gaps if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
         self.assertIsNotNone(known.candidates[0].score)
 
     def test_child_repeated_upgrade_is_unknown(self):

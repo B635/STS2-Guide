@@ -308,7 +308,10 @@ class CampfirePolicyTests(unittest.TestCase):
             ]),
         ))
         self.assertEqual(result.recommended_candidate_id, "smith")
-        self.assertEqual(result.data_gaps, ())
+        self.assertEqual(
+            [g for g in result.data_gaps if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_known_cost_upgrade_remains_scoreable(self):
         result = self.policy.recommend(_request(
@@ -319,7 +322,10 @@ class CampfirePolicyTests(unittest.TestCase):
             world=_world(hp=80, deck=[{"card": "BODY_SLAM"}]),
         ))
         self.assertEqual(result.recommended_candidate_id, "smith")
-        self.assertEqual(result.data_gaps, ())
+        self.assertEqual(
+            [g for g in result.data_gaps if g.startswith("deck_edit:")],
+            ["deck_edit:upgrade_static_fallback"],
+        )
 
     def test_smith_respects_signed_and_absolute_upgrade_costs(self):
         original = self.repository.find_card("BASH")
@@ -342,7 +348,10 @@ class CampfirePolicyTests(unittest.TestCase):
                     world=_world(hp=79, deck=[{"card": "BASH"}]),
                 ))
                 self.assertEqual(result.recommended_candidate_id, expected)
-                self.assertEqual(result.data_gaps, ())
+                self.assertEqual(
+                    [g for g in result.data_gaps if g.startswith("deck_edit:")],
+                    ["deck_edit:upgrade_static_fallback"],
+                )
 
     def test_unknown_special_action_without_effects_fails_closed(self):
         result = self.policy.recommend(_request([
@@ -646,6 +655,43 @@ class CampfirePolicyTests(unittest.TestCase):
         self.assertIsNone(result.recommended_candidate_id)
         self.assertEqual(result.status, "uncertain")
         self.assertEqual([row.score for row in result.candidates], [50.0, 50.0])
+
+    def test_static_upgrade_fallback_discloses_gap_for_defect_and_fool(self):
+        for character, deck in (
+            ("DEFECT", [{"card": "STRIKE_DEFECT", "count": 4}, {"card": "DEFEND_DEFECT", "count": 4}, {"card": "ZAP", "count": 1}]),
+            ("FOOL", [{"card": "STRIKE_FOOL", "count": 4}, {"card": "DEFEND_FOOL", "count": 4}, {"card": "FOOLISH_SHOT", "count": 1}]),
+        ):
+            with self.subTest(character=character):
+                world = WorldState.create(
+                    run_id=f"campfire-{character.lower()}",
+                    sequence=4,
+                    route_mode="balanced",
+                    state={
+                        "character": character,
+                        "act": 1,
+                        "floor": 7,
+                        "hp": 75,
+                        "max_hp": 80,
+                        "gold": 99,
+                        "energy": 3,
+                        "deck": deck,
+                        "relics": [],
+                        "potions": [],
+                        "max_potion_slots": 3,
+                    },
+                    map_context=None,
+                )
+                result = self.contextual_policy.recommend(_request(
+                    [_candidate("rest", "rest", _heal(24)), _candidate("smith", "smith")],
+                    world=world,
+                ))
+                smith = self._row(result, "smith")
+                self.assertIsNotNone(smith.score)
+                self.assertEqual(result.confidence, "low")
+                self.assertIn("deck_edit:upgrade_static_fallback", result.data_gaps)
+                self.assertIn("deck_edit:upgrade_static_fallback", smith.data_gaps)
+                self.assertTrue(any(g in smith.data_gaps for g in ("route_context_missing", "situation_needs_unavailable")))
+                self.assertIn("缺少局面信息，仅按静态效果估算升级收益", self._messages(result, "smith"))
 
 
 if __name__ == "__main__":

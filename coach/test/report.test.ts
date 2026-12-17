@@ -181,6 +181,67 @@ describe("report build version and shop rendering", () => {
     expect(shopCard).toContain("证据 B（估算参考）· 商店价格提示");
     expect(shopCard).toContain("不直接定性为玩家失误");
   });
+
+  it("renders Grade-C scored decisions as unjudged with empty gap and excludes them from findings", () => {
+    const pre: Prepass = {
+      summary: { ...SUMMARY, evidence_counts: { A: 0, B: 0, C: 1 } },
+      decisions: {
+        decisions: [
+          {
+            id: "F21-shop",
+            kind: "shop",
+            floor: 21,
+            act: 2,
+            chosen: "relic:0:TINGSHA",
+            chosen_name: "碰铃",
+            engine_top: "leave",
+            engine_top_name: "离开商店",
+            confidence: "medium",
+            tier: null,
+            gap: null,
+            not_strict_because: ["choice_not_scored"],
+            evidence_grade: "C",
+            evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+          },
+        ],
+        skipped: [],
+      },
+      flags: [
+        {
+          ...FLAG,
+          id: "F21-shop",
+          kind: "shop",
+          tier: null,
+          gap: null,
+          evidence_grade: "C",
+          evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+        },
+      ],
+    };
+    const html = renderReport(
+      pre,
+      [
+        {
+          flag: "F21-shop",
+          status: "verified",
+          finding: {
+            decision_id: "F21-shop",
+            reasons: [{ factor: "merchant:deck", evidence: "T1", text: "不应显示" }],
+            advice: "不应显示",
+          },
+          errors: [],
+          evidence: [],
+          toolCalls: 0,
+          repairs: 0,
+          usage: { prompt_tokens: 0, completion_tokens: 0, cost_usd: 0, llm_calls: 0 },
+        },
+      ],
+      { text: "总结", source: "program", cost_usd: 0 },
+      { model: null, cost_usd: 0, seconds: 1, generated_at: "2026-12-18" },
+    );
+    expect(html).toContain("<td>21</td><td>商店</td><td>碰铃</td><td>离开商店</td><td></td><td>未判断</td>");
+    expect(html).not.toContain("不应显示");
+  });
 });
 
 describe("names icon restoration", () => {

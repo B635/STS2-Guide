@@ -235,6 +235,7 @@ export type AskContext = AgentContext;
 const TIER_LABELS: Record<string, string> = { "1": "不同，引擎有把握且差距明显（复盘报告里的“值得想一想”）", "0": "一致" };
 
 function verdictLabel(row: DecisionRow): string {
+  if (row.evidence_grade === "C" || row.tier === null) return "未判断";
   if (row.tier === 0 && row.chosen !== row.engine_top) {
     return row.kind === "shop"
       ? "一致（都在这家商店选择了消费而非离开，具体购买项不同）"
@@ -246,20 +247,21 @@ function verdictLabel(row: DecisionRow): string {
 }
 
 function stats(rows: DecisionRow[]) {
-  const card = rows.filter((r) => r.kind === "card_reward");
+  const judgedRows = rows.filter((r) => r.evidence_grade !== "C" && r.tier !== null);
+  const card = judgedRows.filter((r) => r.kind === "card_reward");
   const count = (xs: DecisionRow[]) => ({
     decisions: xs.length,
     agree: xs.filter((r) => r.tier === 0).length,
     worth_a_look: xs.filter((r) => r.tier === 1).length,
     differ_less_sure: xs.filter((r) => r.tier === 2).length,
   });
-  const acts = [...new Set(rows.map((r) => r.act))].sort();
+  const acts = [...new Set(judgedRows.map((r) => r.act))].sort();
   return {
-    all: count(rows),
+    all: count(judgedRows),
     card_rewards: { ...count(card), player_skipped: card.filter((r) => r.chosen === "skip").length, engine_would_skip: card.filter((r) => r.engine_top === "skip").length },
-    shops: count(rows.filter((r) => r.kind === "shop")),
-    rest_sites: count(rows.filter((r) => r.kind === "rest")),
-    by_act: Object.fromEntries(acts.map((a) => [`act_${a}`, count(rows.filter((r) => r.act === a))])),
+    shops: count(judgedRows.filter((r) => r.kind === "shop")),
+    rest_sites: count(judgedRows.filter((r) => r.kind === "rest")),
+    by_act: Object.fromEntries(acts.map((a) => [`act_${a}`, count(judgedRows.filter((r) => r.act === a))])),
   };
 }
 
@@ -291,7 +293,7 @@ export function overview(summary: RunSummary, decisions: DecisionList, notes: Pl
     decisions: decisions.decisions.map((d) => ({
       id: d.id, act: d.act, floor: d.floor, kind: KIND_LABELS[d.kind] ?? d.kind,
       player: d.chosen_name ?? (d.chosen === "bought_unscored" ? "已购买（未计分项）" : d.chosen),
-      engine: d.engine_top_name ?? d.engine_top, gap: d.gap, verdict: verdictLabel(d),
+      engine: d.engine_top_name ?? d.engine_top, gap: d.evidence_grade === "C" ? null : d.gap, verdict: verdictLabel(d),
       ...(d.evidence_grade ? { evidence_grade: d.evidence_grade } : {}),
       ...(d.evidence_reason ? { evidence_reason: d.evidence_reason } : {}),
     })),
@@ -549,17 +551,17 @@ export async function ask(ctx: AskContext, session: Session, question: string, o
         investigatorsUsed--; // no model call
         answer.investigators.push({ decision: id, status: "unavailable", relation: "none", cached: false });
         trace.event("investigate.skipped", id, { question: label, reason: subject.reason });
+        const row = rows.get(id);
+        const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
+        const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
         const fallbackHead =
-          detail.engine_top === detail.chosen
+          evidenceGrade === "C" || detail.engine_top === detail.chosen
             ? undefined
             : detail.tier === 0
               ? `你和引擎都在这家商店选择了消费而非离开，具体购买项不同（引擎首选「${detail.options.find((o) => o.id === detail.engine_top)?.name ?? detail.engine_top ?? "-"}」）`
               : detail.gap !== null
                 ? headline(detail)
                 : undefined;
-        const row = rows.get(id);
-        const evidenceGrade = detail.evidence_grade ?? row?.evidence_grade;
-        const evidenceReason = detail.evidence_reason ?? row?.evidence_reason;
         return {
           ...(unavailable(id, NO_SUBJECT[subject.reason] ?? subject.reason) as object),
           headline: fallbackHead,

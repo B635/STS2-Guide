@@ -11,6 +11,7 @@ relic has no reviewed fact, cannot be scored and the decision is uncertain.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Sequence
 
 from advisor.choice_effects import AssessmentDraft, factor, finalize_recommendation
 from advisor.deck_fitness import PARAMETERS_KEY as FITNESS_PARAMETERS_KEY
@@ -106,15 +107,26 @@ class NeowPolicy:
                     draft.gap(gap, blocking=False)
         recommendation = finalize_recommendation(
             request, drafts, policy_version=NEOW_POLICY_VERSION,
+            payload={"shared_gaps": list(context_gaps)},
         )
-        return replace(recommendation, confidence=self._confidence(recommendation, partly))
+        return replace(recommendation, confidence=self._confidence(recommendation, partly, context_gaps))
 
-    def _confidence(self, recommendation: Recommendation, partly: list) -> str:
-        """"low" when the call could change: a near tie, or an option within
-        reach that is only partly scored. Unlike a card, a relic's unscored
-        part may cost (a between-fight drawback), so the recommended option
-        being partly scored counts too."""
+    def _confidence(
+        self,
+        recommendation: Recommendation,
+        partly: Sequence[str],
+        shared: Sequence[str] = (),
+    ) -> str:
+        """"low" when the call could change: capture warnings, substantive
+        shared context gaps, a near tie, or an option within reach that is
+        only partly scored. Unlike a card, a relic's unscored part may cost
+        (a between-fight drawback), so the recommended option being partly
+        scored counts too."""
 
+        if any(not g.startswith("encounter_pool_partial:") for g in shared):
+            return "low"
+        if any(g.startswith("capture_warning:") for g in recommendation.data_gaps):
+            return "low"
         if recommendation.recommended_candidate_id is None:
             return "low"
         params = self.repository.mechanic_constant(FITNESS_PARAMETERS_KEY) or {}
@@ -126,6 +138,8 @@ class NeowPolicy:
             (c for c in recommendation.candidates if c.score is not None),
             key=lambda c: -c.score,
         )
+        if not scored:
+            return "low"
         best = scored[0]
         if len(scored) > 1 and best.score - scored[1].score < near_tie:
             return "low"

@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { subjectOf } from "../src/agent.js";
 import {
   LEAD_PROMPT,
   MAX_HISTORY,
@@ -532,6 +533,78 @@ describe("lead agent", () => {
       evidence_grade: "C",
       evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
     });
+  });
+
+  it("excludes Grade-C decisions from overview judged stats, sets gap to null, and leaves subjectOf unjudged", () => {
+    const list: DecisionList = {
+      decisions: [
+        {
+          id: "F06-card",
+          kind: "card_reward",
+          floor: 6,
+          act: 1,
+          chosen: "0:POMMEL_STRIKE",
+          chosen_name: "剑柄打击",
+          engine_top: "1:BLOOD_WALL",
+          engine_top_name: "血墙",
+          confidence: "medium",
+          tier: 1,
+          gap: 2.4,
+          not_strict_because: [],
+          evidence_grade: "A",
+          evidence_reason: "可准确还原选牌与当前牌组现场",
+        },
+        {
+          id: "F21-shop",
+          kind: "shop",
+          floor: 21,
+          act: 2,
+          chosen: "relic:0:TINGSHA",
+          chosen_name: "碰铃",
+          engine_top: "leave",
+          engine_top_name: "离开商店",
+          confidence: "medium",
+          tier: null,
+          gap: null,
+          not_strict_because: ["choice_not_scored"],
+          evidence_grade: "C",
+          evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+        },
+      ],
+      skipped: [],
+    };
+    const e0 = overview({ ...SUMMARY, evidence_counts: { A: 1, B: 0, C: 1 } }, list, []) as {
+      stats: {
+        all: { decisions: number; agree: number; worth_a_look: number; differ_less_sure: number };
+        shops: { decisions: number; agree: number; worth_a_look: number; differ_less_sure: number };
+        by_act: Record<string, unknown>;
+      };
+      decisions: Array<{ id: string; verdict: string; gap: number | null }>;
+    };
+    expect(e0.stats.all).toEqual({ decisions: 1, agree: 0, worth_a_look: 1, differ_less_sure: 0 });
+    expect(e0.stats.shops).toEqual({ decisions: 0, agree: 0, worth_a_look: 0, differ_less_sure: 0 });
+    expect(Object.keys(e0.stats.by_act)).toEqual(["act_1"]);
+    expect(e0.decisions[1]).toMatchObject({ id: "F21-shop", verdict: "未判断", gap: null });
+
+    const gradeCDetail: DecisionDetail = {
+      id: "F21-shop",
+      kind: "shop",
+      floor: 21,
+      act: 2,
+      hp: 60,
+      max_hp: 80,
+      gold: 199,
+      engine_top: "leave",
+      confidence: "medium",
+      chosen: "relic:0:TINGSHA",
+      tier: null,
+      gap: null,
+      pick_margin: 2,
+      evidence_grade: "C",
+      evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+      options: [],
+    };
+    expect(subjectOf(gradeCDetail)).toEqual({ relation: "none", reason: "choice_not_scored" });
   });
 });
 

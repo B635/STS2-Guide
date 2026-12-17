@@ -777,6 +777,13 @@ def _pick_margin(params: Mapping, act: Optional[int]) -> float:
     return float(table[str(chosen)])
 
 
+def clears_pick_margin(base: float, after: float, margin: float) -> bool:
+    """Whether taking a card beats skipping on card_reward's one-decimal tie-to-skip rule."""
+
+    effective_margin = max(0.0, float(margin))
+    return round(after, 1) > round(base + effective_margin, 1)
+
+
 def _recommendation_confidence(
     shown: Mapping[str, float],
     ranked: Sequence[str],
@@ -888,6 +895,50 @@ class DeckFitnessPolicy:
         if key not in self._cards:
             self._cards[key] = card_profile(self.repository, card_id, upgrades)
         return self._cards[key]
+
+    def _card_instance(
+        self,
+        card_id: str,
+        upgrades: int,
+        *,
+        enchantment: Optional[str] = None,
+        enchantment_amount: Optional[float] = None,
+        affliction: Optional[str] = None,
+        added_relics: Optional[Sequence[RelicProfile]] = None,
+    ) -> tuple[Optional[CardProfile], tuple[str, ...]]:
+        """Resolve one card instance (deck card or added candidate).
+
+        For newly added cards, pickup-upgrade modifiers (e.g. Eggs) run BEFORE
+        enchantment/affliction so reloading the upgraded profile cannot erase
+        the instance's own enchantment.
+        """
+
+        normalized_id = str(card_id or "").upper()
+        profile, profile_gaps = self._card(normalized_id, int(upgrades or 0))
+        gaps = list(profile_gaps)
+        if profile is not None and added_relics:
+            was_upgraded = profile.upgraded
+            adjusted = adjust_added_card(profile, added_relics, self.repository)
+            if adjusted is not profile:
+                if adjusted.upgraded and not was_upgraded and adjusted.card_id == normalized_id:
+                    upgraded, upgraded_gaps = self._card(normalized_id, 1)
+                    if upgraded is not None:
+                        profile = upgraded
+                        gaps = list(upgraded_gaps)
+                    else:
+                        profile = adjusted
+                else:
+                    profile = adjusted
+        if affliction:
+            gaps.append(f"card_instance_modifier_unmodeled:{normalized_id}")
+        if enchantment and profile is not None:
+            profile, enchant_gaps = enchant(
+                profile,
+                self.repository.find_assembly_fact("enchantments", str(enchantment).upper()),
+                float(enchantment_amount or 1.0),
+            )
+            gaps.extend(enchant_gaps)
+        return profile, tuple(dict.fromkeys(gaps))
 
     def _name(self, entity_type: str, entity_id: str) -> str:
         # Cached like the profiles: the release data does not change.
@@ -1062,23 +1113,19 @@ class DeckFitnessPolicy:
         gaps: List[str] = []
         for entry in state.get("deck") or ():
             count = int(entry.get("count") or 1)
-            profile, profile_gaps = self._card(
-                str(entry["card"]).upper(), int(entry.get("upgrades") or 0)
+            card_id = str(entry["card"])
+            profile, profile_gaps = self._card_instance(
+                card_id,
+                int(entry.get("upgrades") or 0),
+                enchantment=entry.get("enchantment"),
+                enchantment_amount=entry.get("enchantment_amount"),
+                affliction=entry.get("affliction"),
             )
-            if entry.get("affliction"):
-                gaps.append(f"card_instance_modifier_unmodeled:{entry['card']}")
-            if entry.get("enchantment") and profile is not None:
-                profile, enchant_gaps = enchant(
-                    profile,
-                    self.repository.find_assembly_fact("enchantments", str(entry["enchantment"]).upper()),
-                    float(entry.get("enchantment_amount") or 1.0),
-                )
-                profile_gaps = (*profile_gaps, *enchant_gaps)
             gaps.extend(profile_gaps)
             if profile is None:
-                unknown_cards.extend([str(entry["card"])] * count)
+                unknown_cards.extend([card_id] * count)
             elif profile_gaps:
-                partial_cards.extend([str(entry["card"])] * count)
+                partial_cards.extend([card_id] * count)
             deck.extend([profile] * count)
         relics: List[RelicProfile] = []
         unmodeled_relics = []
@@ -1154,7 +1201,12 @@ class DeckFitnessPolicy:
 
         engine_gap_count = len(gaps)
         baseline = evaluate(deck)
-        baseline_engine_gaps = set(gaps[engine_gap_count:])
+        baseline_gap_end = len(gaps)
+        baseline_engine_gaps = set(gaps[engine_gap_count:baseline_gap_end])
+        shared_gaps = tuple(dict.fromkeys((
+            *gaps[:baseline_gap_end],
+            *(f"capture_warning:{w}" for w in request.world.capture_warnings),
+        )))
         # Options scored only in part: their own fact gaps or an engine gap
         # that adding them brings (the confidence bound counts these).
         partly_scored: List[str] = []
@@ -1197,7 +1249,14 @@ class DeckFitnessPolicy:
                 ))
                 continue
             card_id = str(candidate.payload.get("card") or "").upper()
-            profile, profile_gaps = self._card(card_id, int(candidate.payload.get("upgrades") or 0))
+            profile, profile_gaps = self._card_instance(
+                card_id,
+                int(candidate.payload.get("upgrades") or 0),
+                enchantment=candidate.payload.get("enchantment"),
+                enchantment_amount=candidate.payload.get("enchantment_amount"),
+                affliction=candidate.payload.get("affliction"),
+                added_relics=relics if candidate.eligible else None,
+            )
             if profile is None or not candidate.eligible:
                 assessments.append(CandidateAssessment(
                     candidate_id=candidate.candidate_id,
@@ -1216,10 +1275,13 @@ class DeckFitnessPolicy:
                 ))
                 legacy_rows.append((candidate, None))
                 continue
-            profile = adjust_added_card(profile, relics, self.repository)
             before_gaps = len(gaps)
             after = evaluate([*deck, profile])
-            if profile_gaps or set(gaps[before_gaps:]) - baseline_engine_gaps:
+            candidate_engine_gaps = tuple(
+                g for g in dict.fromkeys(gaps[before_gaps:]) if g not in baseline_engine_gaps
+            )
+            candidate_gaps = tuple(dict.fromkeys((*profile_gaps, *candidate_engine_gaps)))
+            if candidate_gaps:
                 partly_scored.append(candidate.candidate_id)
             raw_by_id[candidate.candidate_id] = after.raw
             added_by_id[candidate.candidate_id] = profile
@@ -1230,7 +1292,7 @@ class DeckFitnessPolicy:
                 "code": "unmodeled_mechanic",
                 "delta": 0.0,
                 "message": f"{name}的部分效果尚未计入评分" + (f"；{scope}。" if scope else "。"),
-            },) if profile_gaps else scope_notes
+            },) if candidate_gaps else scope_notes
             assessments.append(CandidateAssessment(
                 candidate_id=candidate.candidate_id,
                 label=self._candidate_label(candidate, card_id),
@@ -1242,8 +1304,8 @@ class DeckFitnessPolicy:
                 factors=(*own_notes, *notes, *_dimension_factors(
                     name, baseline, after, needs, len(deck)
                 )),
-                dimensions=_contract_dimensions(baseline, after, complete and not profile_gaps),
-                data_gaps=profile_gaps,
+                dimensions=_contract_dimensions(baseline, after, complete and not candidate_gaps),
+                data_gaps=candidate_gaps,
             ))
             legacy_rows.append((candidate, after.score))
 
@@ -1389,6 +1451,7 @@ class DeckFitnessPolicy:
             "weights": dict(needs.weights),
             "fight_mix": dict(needs.fight_mix),
             "baseline_capabilities": dict(baseline.capabilities),
+            "shared_gaps": list(shared_gaps),
         }
         if stage2_debug:
             debug_payload["stage2"] = stage2_debug
@@ -1442,12 +1505,13 @@ class DeckFitnessPolicy:
                 return candidate_label(candidate, str(candidate.payload.get("card") or "").upper())
             return candidate.label.strip() or candidate.candidate_id
 
+        deduped_gaps = tuple(dict.fromkeys(gaps))
         return Recommendation(
             decision_id=request.decision_id,
             decision_type=request.decision_type,
             payload=MappingProxyType(_legacy_payload(
                 [(c, None) for c in request.candidates if c.candidate_id != "skip"],
-                None, None, "uncertain", {},
+                None, None, "uncertain", {"shared_gaps": list(deduped_gaps)},
                 method=cls.policy_version.split(":", 1)[-1],
             )),
             world_sequence=request.world.sequence,
@@ -1462,7 +1526,7 @@ class DeckFitnessPolicy:
             recommended_candidate_id=None,
             status="uncertain",
             confidence="low",
-            data_gaps=tuple(dict.fromkeys(gaps)),
+            data_gaps=deduped_gaps,
         )
 
 

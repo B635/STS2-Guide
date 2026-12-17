@@ -28,7 +28,7 @@ from advisor.deck_fitness import DIMENSION_LABELS, DIMENSIONS
 from review import engine as review_engine
 from review import tools
 from review.engine import ROOT_DIR, Engine
-from review.run_review import ReviewError, RunReview, review_file
+from review.run_review import ReviewError, RunReview, is_grade_a_allowed_shared_gap, review_file
 
 _DEFAULT_ENGINE_LOCK = threading.Lock()
 _DEFAULT_ENGINE: Optional[Engine] = None
@@ -89,6 +89,7 @@ FACTOR_LABELS: Mapping[str, str] = {
     "deck_fitness:synergy": "牌组配合",
     "deck_fitness:lookahead": "后续选牌空间",
     "merchant:deck": "牌组变化",
+    "merchant:below_pick_margin": "未跨过选牌门槛",
     "merchant:price": "金币机会成本",
     "merchant_leave": "保留金币",
     "campfire:upgrade": "升级牌组增益",
@@ -306,7 +307,7 @@ def _faithful_player_choice_text(record: Mapping[str, Any]) -> str:
 
 def _decision_outcome_label(record: Mapping[str, Any]) -> Tuple[str, str]:
     """Return ``(badge_class, Chinese status text)`` for one scored decision."""
-    tier = record.get("tier")
+    tier = None if record.get("evidence_grade") == "C" else record.get("tier")
     kind = record.get("kind")
     chosen = record.get("chosen")
     engine_top = record.get("engine_top")
@@ -333,7 +334,7 @@ def _agreement_breakdown(review: RunReview) -> Dict[str, Any]:
     by_kind: Dict[str, Dict[str, int]] = {}
     for kind in ("card_reward", "rest", "shop"):
         subset = [r for r in records if r.get("kind") == kind]
-        judged = [r for r in subset if r.get("tier") is not None]
+        judged = [r for r in subset if r.get("tier") is not None and r.get("evidence_grade") != "C"]
         agree = [r for r in judged if r.get("tier") == 0]
         exact = [
             r for r in judged
@@ -346,7 +347,10 @@ def _agreement_breakdown(review: RunReview) -> Dict[str, Any]:
             "exact": len(exact),
         }
         if kind == "shop":
-            buy_or_leave_judged = [r for r in subset if r.get("buy_or_leave_agree") is not None]
+            buy_or_leave_judged = [
+                r for r in subset
+                if r.get("buy_or_leave_agree") is not None and r.get("evidence_grade") != "C"
+            ]
             buy_or_leave_agree = [r for r in buy_or_leave_judged if r.get("buy_or_leave_agree") is True]
             both_bought_diff = [
                 r for r in buy_or_leave_agree
@@ -357,8 +361,11 @@ def _agreement_breakdown(review: RunReview) -> Dict[str, Any]:
             info["both_bought_different_item"] = len(both_bought_diff)
         by_kind[kind] = info
 
-    overall_judged = sum(r.get("tier") is not None for r in records)
-    overall_agree = sum(r.get("tier") == 0 for r in records if r.get("tier") is not None)
+    overall_judged = sum(r.get("tier") is not None and r.get("evidence_grade") != "C" for r in records)
+    overall_agree = sum(
+        r.get("tier") == 0 for r in records
+        if r.get("tier") is not None and r.get("evidence_grade") != "C"
+    )
     return {
         "overall": {
             "agree": overall_agree,
@@ -786,6 +793,17 @@ def _render_unscored_disclosure(record: Mapping[str, Any]) -> str:
                 issues.append(f"<li><b>{_esc(name)}</b>：存在未建模/未计分效果（<code>{_esc(short_gaps)}</code>），当前分值仅反映已计入部分。</li>")
             else:
                 issues.append(f"<li><b>{_esc(name)}</b>：部分效果未计入评分，当前分值仅为下限。</li>")
+    substantive_shared = [
+        str(g) for g in record.get("shared_gaps") or ()
+        if g and not is_grade_a_allowed_shared_gap(str(g))
+    ]
+    if substantive_shared:
+        short_shared = ", ".join(substantive_shared[:2])
+        if len(substantive_shared) > 2:
+            short_shared += f" 等 {len(substantive_shared)} 项"
+        issues.append(
+            f"<li><b>当前牌组/遗物共享上下文</b>：存在未建模或缺失机制（<code>{_esc(short_shared)}</code>），结论最高归入证据 B 参考。</li>"
+        )
     bought_unscored = int(record.get("bought_unscored") or 0)
     if record.get("kind") == "shop" and bought_unscored > 0:
         issues.append(
@@ -1068,12 +1086,12 @@ def _render_ledger_section(review: RunReview) -> str:
             kind_cn = KIND_LABELS.get(kind, kind)
             player_str = _faithful_player_choice_text(r)
             top_str = _option_name(r, r.get("engine_top")) if r.get("engine_top") else "--"
-            gap_str = _format_score(r.get("gap")) if r.get("gap") is not None else "--"
-            badge_cls, status_text = _decision_outcome_label(r)
-            tier = r.get("tier")
-            filter_tier = "tier1" if tier == 1 else ("tier2" if tier == 2 else "other")
             ev_grade = str(r.get("evidence_grade") or "C").upper()
             ev_reason = str(r.get("evidence_reason") or "")
+            tier = None if ev_grade == "C" else r.get("tier")
+            gap_str = "--" if ev_grade == "C" or r.get("gap") is None else _format_score(r.get("gap"))
+            badge_cls, status_text = _decision_outcome_label(r)
+            filter_tier = "tier1" if tier == 1 else ("tier2" if tier == 2 else "other")
             state_str = f'Act {int(r["act"])} · {int(r["hp"])}/{int(r["max_hp"])} HP · {int(r["gold"])}G'
             anchor = f'<a href="#decision-{_esc(ident)}" class="jump-link">F{floor:02d}</a>' if tier in (1, 2) else f"F{floor:02d}"
             ev_cell = _evidence_badge_html(ev_grade, ev_reason) + (

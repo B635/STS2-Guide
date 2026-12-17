@@ -92,7 +92,12 @@ def shop_request(row: dict, rarity: dict) -> DecisionRequest:
     for i, entry in enumerate(row["offers"]["cards"]):
         price = CARD_PRICE.get(rarity["cards"].get(entry["card"], ""))
         if price is not None:
-            offer(f"card:{i}:{entry['card']}", "card", entry["card"], price, upgrades=entry["upgrades"])
+            modifiers = {
+                key: entry[key]
+                for key in ("enchantment", "enchantment_amount", "affliction")
+                if entry.get(key) is not None
+            }
+            offer(f"card:{i}:{entry['card']}", "card", entry["card"], price, upgrades=entry["upgrades"], **modifiers)
     for i, relic in enumerate(row["offers"]["relics"]):
         price = RELIC_PRICE.get(rarity["relics"].get(relic, ""))
         if price is not None:

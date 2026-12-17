@@ -4,14 +4,24 @@ import unittest
 from pathlib import Path
 
 from advisor.run_history import load_run
-from review import tools
+from review import html_report, tools
 from review.engine import Engine, restore_icons
-from review.run_review import STRICT_GAP, ReviewError, RunReview, _evidence, _grade, _tier, review_file
+from review.run_review import (
+    STRICT_GAP,
+    ReviewError,
+    RunReview,
+    _evidence,
+    _grade,
+    _tier,
+    is_grade_a_allowed_shared_gap,
+    review_file,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "coach" / "eval" / "runs" / "test" / "1791474137.run"
 DEV_RUN = ROOT / "coach" / "eval" / "runs" / "dev" / "1773034032.run"
+DEV_GRADE_C_SHOP_RUN = ROOT / "coach" / "eval" / "runs" / "dev" / "1774030566.run"
 UNSCORED_SHOP_RUN = ROOT / "coach" / "eval" / "runs" / "test" / "1791820890.run"
 
 
@@ -122,14 +132,63 @@ class EvidenceGradeTests(unittest.TestCase):
         for case in (
             self._record(engine_top=None, tier=None, gap=None, not_strict_because=["engine_no_pick"]),
             self._record(chosen=None, tier=None, gap=None, not_strict_because=["choice_unknown"]),
-            self._record(tier=2, gap=None, not_strict_because=["choice_not_scored"]),
-            self._record(policy_status="uncertain", tier=1),
+            self._record(tier=2, gap=3.1, buy_or_leave_agree=False, not_strict_because=["choice_not_scored"]),
+            self._record(policy_status="uncertain", tier=1, gap=4.0),
         ):
             _grade(case)
             self.assertEqual(case["evidence_grade"], "C")
             self.assertIn("不作失误评价", case["evidence_reason"])
-            self.assertNotEqual(case["tier"], 1)
+            self.assertIsNone(case["tier"])
+            self.assertIsNone(case["gap"])
+            if "buy_or_leave_agree" in case:
+                self.assertIsNone(case["buy_or_leave_agree"])
             self.assertEqual(_evidence(case)[0], "C")
+
+    def test_shared_gap_whitelist_and_substantive_shared_gaps_partition_grade_a_and_b(self):
+        whitelisted = [
+            "encounter_pool_partial:MONSTER:monster_power_unmodeled",
+            "next_act_needs_from_pools",
+            "next_act_fight_mix_from_finished_map",
+            "fact_unknowable:powers:DOOM",
+        ]
+        for gap in whitelisted:
+            self.assertTrue(is_grade_a_allowed_shared_gap(gap), gap)
+        clean = self._record(
+            shared_gaps=whitelisted,
+            options=[
+                {"id": "a", "deck_score": 40.0, "fully_scored": True, "gaps": []},
+                {"id": "b", "deck_score": 36.5, "fully_scored": True, "gaps": []},
+                {"id": "c", "deck_score": 35.0, "fully_scored": False, "gaps": ["card_effect_unsupported:UNPICKED:x"]},
+            ],
+        )
+        _grade(clean)
+        self.assertEqual(clean["evidence_grade"], "A")
+        self.assertEqual(clean["tier"], 1)
+
+        substantive_cases = (
+            "card_effect_unsupported:X:mechanics",
+            "power_mechanic_unsupported:Y:hook",
+            "relic_mechanic_unsupported:PEN_NIB:key:counter",
+            "enchantment_unsupported:Z:card_played",
+            "fact_unknowable:powers:THORNS",
+            "card_instance_modifier_unmodeled:Z",
+            "generated:ANGER:card_effect_unsupported:ANGER:add_card:generated_chain_truncated",
+            "encounter_pool_missing:ACT2",
+            "encounter_facts_missing:FOO",
+            "boss_hp_missing:BAR",
+            "hp_unknown",
+            "deck_edit:upgrade_static_fallback",
+            "capture_warning:missing_relic_counter",
+            "unrecognized_custom_gap",
+        )
+        for gap in substantive_cases:
+            with self.subTest(gap=gap):
+                self.assertFalse(is_grade_a_allowed_shared_gap(gap))
+                rec = self._record(shared_gaps=[*whitelisted, gap], tier=1)
+                _grade(rec)
+                self.assertEqual(rec["evidence_grade"], "B")
+                self.assertEqual(rec["tier"], 2)
+                self.assertNotEqual(rec["tier"], 1)
 
 
 class RunReviewTests(unittest.TestCase):
@@ -370,6 +429,30 @@ class DeckTrendTests(unittest.TestCase):
         ec = summary["evidence_counts"]
         self.assertEqual(ec["A"] + ec["B"] + ec["C"], len(self.review.decisions) + len(self.review.skipped))
         self.assertTrue(all(self.review.decision(did).record["evidence_grade"] == "A" for did in summary["tier1"]))
+
+    def test_grade_c_shop_1774030566_f21_is_unjudged_and_excluded_from_denominators(self):
+        reviewed = review_file(self.engine, DEV_GRADE_C_SHOP_RUN)
+        f21 = reviewed.decision("F21-shop").record
+        self.assertEqual(f21["evidence_grade"], "C")
+        self.assertIsNone(f21["tier"])
+        self.assertIsNone(f21["gap"])
+        self.assertIsNone(f21["buy_or_leave_agree"])
+        self.assertIn("choice_not_scored", f21["not_strict_because"])
+
+        summary = reviewed.summary()
+        non_c_judged = sum(
+            1 for d in reviewed.decisions.values()
+            if d.record.get("evidence_grade") != "C" and d.record.get("tier") is not None
+        )
+        self.assertEqual(summary["agreement"]["judged"], non_c_judged)
+        breakdown = html_report._agreement_breakdown(reviewed)
+        self.assertEqual(breakdown["overall"]["judged"], non_c_judged)
+        self.assertLess(
+            breakdown["by_kind"]["shop"]["buy_or_leave_judged"],
+            breakdown["by_kind"]["shop"]["total"],
+        )
+        self.assertNotIn(f21["id"], summary["tier1"])
+        self.assertNotIn(f21["id"], summary["tier2"])
 
 
 if __name__ == "__main__":

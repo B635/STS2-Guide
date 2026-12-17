@@ -10,6 +10,7 @@ const FACTORS: Record<string, string> = {
   "deck_fitness:synergy": "配合",
   "deck_fitness:lookahead": "后续选牌",
   "merchant:deck": "牌组变化",
+  "merchant:below_pick_margin": "未跨过选牌门槛",
   "merchant:price": "花掉的金币",
 };
 

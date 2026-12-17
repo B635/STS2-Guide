@@ -25,8 +25,7 @@ from typing import List, Sequence
 from advisor.choice_effects import AssessmentDraft, actual_gold_cost, factor, finalize_recommendation
 from advisor.deck_edit_value import DeckRemovalValuer, verified_targets
 from advisor.deck_fitness import PARAMETERS_KEY as FITNESS_PARAMETERS_KEY
-from advisor.deck_fitness import DeckFitnessPolicy
-from advisor.deck_mechanics import adjust_added_card
+from advisor.deck_fitness import DeckFitnessPolicy, _pick_margin, clears_pick_margin
 from advisor.decision_core import DecisionRequest, Recommendation
 from advisor.potion_value import PotionValuer
 from advisor.relic_choice import RelicChoiceValuer
@@ -166,8 +165,15 @@ class MerchantPolicy:
                     for gap in potion_val.non_blocking_gaps:
                         draft.gap(gap, blocking=False)
                 continue
+            extra_factor = None
             if offer == "card":
-                value, note, gaps = scoring.card(_entity(draft), candidate.payload.get("upgrades"))
+                value, note, gaps, extra_factor = scoring.card(
+                    _entity(draft),
+                    candidate.payload.get("upgrades"),
+                    enchantment=candidate.payload.get("enchantment"),
+                    enchantment_amount=candidate.payload.get("enchantment_amount"),
+                    affliction=candidate.payload.get("affliction"),
+                )
             elif offer == "relic":
                 value, note, gaps = scoring.relic(relic_values.get(_entity(draft)), draft, exchange, campfire)
             else:
@@ -177,6 +183,8 @@ class MerchantPolicy:
                     draft.gap(gap)
                 continue
             draft.factors.append(factor("merchant:deck", value, note, "long_term_growth"))
+            if extra_factor is not None:
+                draft.factors.append(extra_factor)
             if held is None:
                 draft.gap("resource:gold_missing")
                 continue
@@ -203,7 +211,10 @@ class MerchantPolicy:
                         "unmodeled_mechanic", 0.0, "牌组、遗物或遭遇信息不完整，部分效果未计入估值。",
                         "data_completeness",
                     ))
-        recommendation = finalize_recommendation(request, drafts, policy_version=MERCHANT_POLICY_VERSION)
+        recommendation = finalize_recommendation(
+            request, drafts, policy_version=MERCHANT_POLICY_VERSION,
+            payload={"shared_gaps": list(shared)},
+        )
         return replace(recommendation, confidence=self._confidence(recommendation, partly, shared))
 
     def _confidence(self, recommendation: Recommendation, partly: Sequence[str], shared: Sequence[str]) -> str:
@@ -240,17 +251,48 @@ class _Scoring:
         self.base, engine_gaps = policy.score_with_lookahead(request, context, context.deck)
         self.shared_gaps = (*context.gaps, *engine_gaps)
 
-    def card(self, card_id: str, upgrades) -> tuple:
+    def card(
+        self,
+        card_id: str,
+        upgrades,
+        *,
+        enchantment=None,
+        enchantment_amount=None,
+        affliction=None,
+    ) -> tuple:
         if type(upgrades) is not int or not 0 <= upgrades <= 9:
-            return None, "", ("merchant:card_upgrades_unknown",)
-        profile, profile_gaps = self.policy._card(card_id.upper(), upgrades)
+            return None, "", ("merchant:card_upgrades_unknown",), None
+        profile, profile_gaps = self.policy._card_instance(
+            card_id.upper(),
+            upgrades,
+            enchantment=enchantment,
+            enchantment_amount=enchantment_amount,
+            affliction=affliction,
+            added_relics=self.context.relics,
+        )
         if profile is None:
-            return None, "", (f"unknown_card:{card_id}",)
-        profile = adjust_added_card(profile, self.context.relics, self.policy.repository)
+            return None, "", (f"unknown_card:{card_id}",), None
         cards = [*self.context.deck, profile]
         after, engine_gaps = self.policy.score_with_lookahead(self.request, self.context, cards)
-        value = after - self.base
-        return value, f"加入 {self.policy._card_name(card_id)} 后的牌组适合度（计入本幕后续选牌）", (*profile_gaps, *engine_gaps)
+        delta = after - self.base
+        margin = _pick_margin(self.context.params, self.request.world.act)
+        worth_taking = clears_pick_margin(self.base, after, margin)
+        extra_factor = None
+        if not worth_taking:
+            act = self.request.world.act
+            act_label = f"第 {act} 幕" if act is not None else "当前幕"
+            extra_factor = factor(
+                "merchant:below_pick_margin",
+                -delta if delta > 0.0 else 0.0,
+                f"{act_label}选牌门槛为 {margin:g} 分，此牌净增益（{delta:+.2f}）未跨过门槛，商店不计为正向购牌收益。",
+                "long_term_growth",
+            )
+        return (
+            delta,
+            f"加入 {self.policy._card_name(card_id)} 后的牌组适合度（计入本幕后续选牌）",
+            (*profile_gaps, *engine_gaps),
+            extra_factor,
+        )
 
     def relic(self, value, draft: AssessmentDraft, exchange, campfire) -> tuple:
         if value is None or value.raw is None:
