@@ -1,18 +1,13 @@
 # 当前实现任务
 
-- 状态：待安装与真机验收
-- 当前任务：**`0.4.0-alpha.0` / Mod `0.4.0` / `Steam STS2 v0.115.0` 决策可信度与版本同步**（`sts2.dll` SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`，`Policy Bundle v12`：`card_reward:deck_fitness_3`、`route:mode_aware_risk_v4`、`merchant_deck_fitness_v8`、`campfire_structured_v7`、`neow_relic_choice_v6`、`event_structured_allowlist_v6`、`deck_edit:structured_targets_v6`，唯一事实见 [`packaging/compatibility.json`](../../packaging/compatibility.json)）
-- 最后更新：2026-12-14（已完成 CI 性能与缓存正确性修复、998/998 全量门禁、安装包构建与 payload 审计；尚未安装本机 `0.4.0` 安装包/Mod 三件套，待本机安装与 Steam 局内实机验收）
-- 本轮已完成源码、全量门禁与打包项：
-  - **P0 决策可信度**：`DeckRemovalValuer` 跨决策删牌统一估值（42/42 一致）、0-源无效攻击命中门控修复、商店/遗物上下文缺口（`context.gaps`）与置信度传递；
-  - **P1 复盘、实证与机制扩展**：赛后复盘与 AI Coach 证据分级 A/B/C、V3/V4 实证基准（[`docs/eval/040-v3-vs-v4-and-gap-priority.md`](../eval/040-v3-vs-v4-and-gap-priority.md)，维持 `deck_fitness_3`）与 11 项高频通用机制补齐（6 角色覆盖率提升）、篝火 `Clone`/`Wuppy` 支持、14 项无答案单调性性质测试；
-  - **`v0.115.0` 同步**：119 条跨模型 IL 复核（`stale == 0`）、67 种药水事实对齐 `v0.115.0`、兼容清单 / Mod / 协议示例 / 文档同步至 `0.4.0-alpha.0 / Mod 0.4.0 / STS2 0.115.0`；
-  - **CI 选牌延迟与缓存正确性修复**：针对 GitHub Actions Run #8 `python` 任务在 `test_turn_micro_sim.py` 的 `< 300.0 ms` 断言失败（根因：单次 `recommend()` 打开 65 次 SQLite 连接以及 `deck_mechanics.py` / `turn_micro_sim.py` 热循环开销），在 `storage/relational.py` 引入每推荐会话级 `catalog_session()`（SQLite 连接 `65 → 1`）、在 `advisor/deck_mechanics.py` 与 `advisor/deck_fitness.py` 缓存静态卡牌属性并复用评分、在 `advisor/turn_micro_sim.py` 优化热循环并顺带修复 `_SIM_CARD_CACHE` 的对象地址复用碰撞 bug；生产 V3 79/79 逐位一致，V4 首轮 CPU 峰值 `375.0 ms → 109.4 ms`（降幅 70.8%），保留 `< 300.0 ms` 断言原样未削弱；
-  - **全量门禁与桌面安装包构建**（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe`，退出码 `0`）：全量门禁 **`998 / 998` PASS**（`Ran 998 tests in 290.827s — OK`，0 失败 / 0 错误 / 0 跳过，含无头 Godot Mono 4.5.1 `DrawerLayoutTests::test_production_drawer_fits_content_and_scrolls_only_when_needed` 与调用本机 `v0.115.0` `sts2.dll` 的 C# `ModBehaviorTests`）；Mod `0.4.0` 三件套编译 **0 个警告、0 个错误**（`STS2GuideReadOnlyExporter.dll` `329216` bytes SHA-256 `9df66102dbf9281a7cfd81a510bb74aba79a1033c821f0aec0505444319040a0` / `STS2GuideReadOnlyExporter.json` `355` bytes SHA-256 `d672d1f7515dc3d8ee89e6305b68afad325fe4a3a8066c5d74e343b191be0f4f` / `STS2GuideReadOnlyExporter.pck` `692` bytes SHA-256 `042fb419fc25342c3dfaaa166a21572621eb161f77cc92176980e2726c48a929`）；冻结 EXE `dist\STS2 Guide.exe`（`70899726` bytes，SHA-256 `46b785dbf2fcb88fc93fc69ef6f97fef139e9e74ebdcace717b83a56bbc6fcf7`，`--startup-check` 冒烟通过且无残留锁）；Inno Setup 6 安装包 `dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe`（`68.94 MB` / `72285976` bytes，SHA-256 `A2465DCAE86810BFED82407E21EBEC638FED1125BE8F38AA962E65459FC48B6E`）；`scripts/audit_public_beta.py` payload 审计通过（`dist\release-manifest.json`，`release_fingerprint` `378104b0378c609fd77f7d812216f21dd89718dcfd07bef964b9396da7647e60`）。
-- 下一步待办：
-  - **本机安装与核对**：关闭游戏与旧版 Guide 后，安装 `dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe` 与 `0.4.0` Mod 三件套并核对安装产物与哈希（当前**尚未安装**本机 `0.4.0` 安装包/Mod 三件套）；
-  - **Steam 局内实机验收**：在 Steam 正常窗口内逐项验收全部 7 类局内决策、多角色（含愚者）与 3 屏原地只读分数角标（当前**尚未完成** Steam 局内实机验收，不继承旧版本结论）。
+- 状态：待实现
+- 当前任务：[`TASK-032-050-credibility-and-architecture/README.md`](TASK-032-050-credibility-and-architecture/README.md) — **`0.5.0-alpha.0` 结算正确性、跨决策一致性与引擎解耦**（目标基线：`0.5.0-alpha.0` / Mod `0.5.0` / `Steam STS2 v0.115.0` / `Policy Bundle v13`；分波次推进 Wave 0 零漂移拆分与 Mod UI 加固 → Wave 1A 结算守恒与资源可达性 → Wave 1B 跨决策购牌准入/实例解析/缺口与复盘证据 A/B/C → Wave 2 高频原语、跨决策基准门禁与版本同步）
+- 最后更新：2026-12-17（已由产品与架构复核确认 `0.5.0` 行为边界并登记 `TASK-032`；前序 `0.4.0-alpha.0` 已合入 `main` `b41c572`，998/998 全量门禁与 CI 3/3 全绿，但**尚未安装本机 `0.4.0` 安装包/Mod 三件套，Steam 局内实机验收仍待办**）
+- 实机验收诚实待办（跨 `0.4.0-alpha.0` / `0.5.0-alpha.0` 保留，不继承旧版本结论）：
+  - **本机安装与核对**：关闭游戏与旧版 Guide 后，安装对应安装包与 Mod 三件套并核对产物与哈希（当前**尚未完成**本机安装核对）；
+  - **Steam 局内实机验收**：在 Steam 正常窗口内逐项验收全部 7 类局内决策、多角色（含愚者）与 3 屏原地只读分数角标（当前**尚未完成** Steam 局内实机验收）。
 - 已完成并合入 `main`：
+  - `0.4.0-alpha.0` / Mod `0.4.0` / `Steam STS2 v0.115.0` / `Policy Bundle v12`（`b41c572`，全量门禁 `998 / 998` PASS、GitHub Actions CI `3/3` 全绿、`dist\installer\STS2-Guide-0.4.0-alpha.0-win-x64-setup.exe` 与 payload 审计通过；**本机安装与 Steam 局内实机验收仍待办**）
   - `0.3.17` / `0.3.18`（`3953001`、`ee01522`、`dc64b75`，承接并完成 [`TASK-029-game-v0113/README.md`](TASK-029-game-v0113/README.md) `feature/v0113` / `v0.113.1` 适配并升级至 `Steam STS2 v0.114.0`；全量 956/956 门禁与候选安装包已完成，已被 `0.4.0` / `v0.115.0` 覆盖）
   - [`TASK-028-review-coach/README.md`](TASK-028-review-coach/README.md)（`6a3f37b`，CI run `45192359824`）
   - [`TASK-030-fact-pipeline/README.md`](TASK-030-fact-pipeline/README.md)（`b199bbd`，CI run `45212225100`）

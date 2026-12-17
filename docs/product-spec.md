@@ -295,6 +295,8 @@ TASK-020 收口商店/篝火真实目标资格：
   暂时读失败可在文件时间戳未变时恢复。路线源因子补充确定性文字，不改变数值或排名。
 - 本轮自动测试/编译/候选构建；不安装或启动生产 Host/游戏，独立审查和真机视觉验收另记。
 
+2026-12-17 `0.5.0-alpha.0`（[`TASK-032`](tasks/TASK-032-050-credibility-and-architecture/README.md)）继续沿本节“优先修正确定性评分与跨决策一致性，再推进结构解耦”的顺序推进，已确认的行为边界与零漂移拆分门禁登记于第 2.8 节末尾；Steam 局内实机验收仍按诚实边界单独追踪。
+
 ### 2.4 扩展策略与高级偏好（2026-09-25，TASK-022）
 
 用户要求继续完善商店、Boss、权重和事件，不限于样式。沿用统一决策内核与只读边界：
@@ -664,6 +666,15 @@ TASK-020 收口商店/篝火真实目标资格：
 - Mod：所有 `AncientEventModel`（Neow 与七位古神，程序集确认继承关系）都作为 `neow_choice` 送出，候选的 `entity_id` 是
   `EventOption.Relic` 的遗物 ID（奥罗巴斯的海玻璃选项以角色为选项键）；协议结构不变。宿主让选牌、古神与商店共用一个牌组引擎实例。
 - 能力仍为 `pending_validation`，需真机验证后才开启。
+
+#### 补充：0.5.0 结算正确性、跨决策一致性与引擎解耦（2026-12-17，TASK-032）
+
+以下行为边界与拆分门禁已由产品与架构复核达成一致，作为 `0.5.0-alpha.0`（[`TASK-032`](tasks/TASK-032-050-credibility-and-architecture/README.md)）的实施依据，不改变既有本地只读、无社区先验、无自动调参与实机诚实边界：
+
+- **跨决策购牌准入门槛**：商店卡牌候选沿用选牌分幕门槛 `_pick_margin` 作为准入资格——仅当牌组净增益 `delta > pick_margin` 且符合选牌一位小数平局归跳过语义时，按 `delta - gold_cost` 计正价值；否则按 `min(delta, 0.0) - gold_cost` 计分；零成本平局归离开商店。由此保证“免费选牌拒绝的牌绝不会因标价金币而变成建议购买”。遗物、药水、删牌与事件 `add_card` 保持各自独立尺度。
+- **基础结算守恒与资源可达性红线**：狡猾（Sly）弃牌触发与付费出牌共用实际抽牌张数并遵守每战一次上限；出牌数上限（如 `VELVET_CHOKER`）按实际副本张数计；充能球激发遵守球体消耗守恒；星辰等不可达资源在分配普通能量前拦截，且路线评估不得给不可打出的牌计正战力；选牌与商店卡牌候选统一走实例解析链（先处理拾取升级，再叠加附魔/折磨，未支持修饰器显式报候选缺口）。
+- **赛后复盘证据分级共享缺口界定**：仅 `encounter_pool_partial:*`、`next_act_needs_from_pools`、`next_act_fight_mix_from_finished_map`、`fact_unknowable:powers:DOOM` 允许保留 Grade A（需先在评分层显式区分共享缺口与无关第三候选缺口）；其余未建模牌/遗物/能力/附魔/生成牌、`encounter_pool_missing:*`、`boss_hp_missing:*`、静态回退、采集告警与低置信度均属实质缺口，最高 Grade B；Grade C 强制 `tier=None`、`gap=None` 并从已判定分母中排除。
+- **引擎增量解耦**：先以严格零行为变化（Golden 79 SHA-256 `3a98fadaf1a27075351773de0592cea8187cbcdf228f008d953811907d0dc1dc`、Stratified 260 SHA-256 `c0f60f0c56162937aff4f3538639051e6ae4c854a65373f0e89763a4036f8a3e`）拆分 `advisor/mechanics/` Phases 1–3，保持 `advisor/deck_mechanics.py` 稳定门面，再在其上合入结算与跨决策修复。
 
 ### 2.9 public-beta 0.113.1 适配边界（TASK-029）
 
