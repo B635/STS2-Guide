@@ -47,6 +47,46 @@ internal static class VerifiedEventEffectTests
             && wire.RootElement.GetProperty("child_decision_type").ValueKind == JsonValueKind.Null,
             "effect wire shape must preserve actual amount and no invented child");
 
+        // Ancient relic option: PreciseScissors -> choose exactly 1 card to remove,
+        // with no deck_edit_targets (neow_blessing payload does not allow them).
+        var scissors = VerifiedEventEffectReader.BundleFromObservedFacts(new ObservedEventFacts(
+            VerifiedEventEffectReader.AncientRelicOptionEventId,
+            "NEOW.pages.INITIAL.options.PRECISE_SCISSORS", "PRECISE_SCISSORS", Count: 1));
+        Check(scissors.Costs.Count == 0 && scissors.DeckEditTargets is null
+            && scissors.Effects.Count == 1 && scissors.Effects[0].Kind == "remove_card"
+            && scissors.Effects[0].TargetMode == "choose" && scissors.Effects[0].Amount == 1
+            && scissors.Effects[0].EntityType == "cards" && scissors.Effects[0].Certainty == "exact"
+            && scissors.Effects[0].ChildDecisionType is null,
+            "PreciseScissors ancient option must emit exact remove_card/choose/1");
+        using (var scissorsWire = JsonDocument.Parse(JsonSerializer.Serialize(scissors.Effects[0])))
+        {
+            Check(scissorsWire.RootElement.GetProperty("kind").GetString() == "remove_card"
+                && scissorsWire.RootElement.GetProperty("target_mode").GetString() == "choose"
+                && scissorsWire.RootElement.GetProperty("amount").GetDouble() == 1
+                && scissorsWire.RootElement.GetProperty("entity_type").GetString() == "cards"
+                && scissorsWire.RootElement.GetProperty("certainty").GetString() == "exact"
+                && scissorsWire.RootElement.GetProperty("child_decision_type").ValueKind == JsonValueKind.Null,
+                "PreciseScissors wire effect must be exact remove_card/choose/1");
+        }
+        foreach (var other in new[]
+        {
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRESERVED_FOG", Count: 3),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", null, Count: 1),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRECISE_SCISSORS"),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRECISE_SCISSORS", Count: 0),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRECISE_SCISSORS", Count: 2),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRECISE_SCISSORS", PrimaryAmount: 1m, Count: 1),
+            new ObservedEventFacts(VerifiedEventEffectReader.AncientRelicOptionEventId, "K", "PRECISE_SCISSORS", Count: 1,
+                DeckEditTargets: DeckEditTargetReader.Build([("STRIKE_IRONCLAD", 0, true)], "remove")),
+            new ObservedEventFacts("NEOW", "NEOW.pages.INITIAL.options.PRECISE_SCISSORS", "PRECISE_SCISSORS", Count: 1),
+        })
+        {
+            var bundle = VerifiedEventEffectReader.BundleFromObservedFacts(other);
+            Check(bundle.Effects.Count == 1 && bundle.Effects[0].Certainty == "unknown"
+                && bundle.DeckEditTargets is null,
+                "unverified ancient relic option must remain unknown");
+        }
+
         // Multi-effect & cost bundle projections (v0.114.0 batch coverage)
         var upgradeTargets = DeckEditTargetReader.Build([("STRIKE_IRONCLAD", 0, true)], "upgrade")!;
         var removeTargets = DeckEditTargetReader.Build([("STRIKE_IRONCLAD", 0, true)], "remove")!;
@@ -250,12 +290,20 @@ internal static class VerifiedEventEffectTests
         Getter("Localization.DynamicVars.DynamicVarSet", "HpLoss", Type("Localization.DynamicVars.HpLossVar"));
         Getter("Localization.DynamicVars.DynamicVarSet", "MaxHp", Type("Localization.DynamicVars.MaxHpVar"));
         Getter("Localization.DynamicVars.DynamicVarSet", "Damage", Type("Localization.DynamicVars.DamageVar"));
+        var cardsVarProp = Type("Localization.DynamicVars.DynamicVarSet")
+            .GetProperty("Cards", BindingFlags.Public | BindingFlags.Instance);
+        Check(cardsVarProp?.GetMethod?.IsPublic == true
+            && Type("Localization.DynamicVars.DynamicVar").IsAssignableFrom(cardsVarProp.PropertyType),
+            "current game getter changed: Localization.DynamicVars.DynamicVarSet.Cards");
         Getter("Localization.DynamicVars.DynamicVar", "BaseValue", typeof(decimal));
         Getter("Localization.DynamicVars.DynamicVar", "IntValue", typeof(int));
         Getter("Models.Events.ThermaeNonupeipe", "DrinkRelic", Type("Models.RelicModel"));
 
         Check(Type("Models.Relics.GoldenPearl").GetMethod("AfterObtained")?.ReturnType == typeof(Task),
             "verified GoldenPearl pickup method changed");
+        Check(Type("Models.RelicModel").IsAssignableFrom(Type("Models.Relics.PreciseScissors"))
+            && Type("Models.Relics.PreciseScissors").GetMethod("AfterObtained")?.ReturnType == typeof(Task),
+            "verified PreciseScissors pickup method changed");
         Check(Type("Models.Relics.BigMushroom").GetMethod("AfterObtained")?.ReturnType == typeof(Task),
             "verified BigMushroom pickup method changed");
         Check(Type("Models.Relics.FragrantMushroom").GetMethod("AfterObtained")?.ReturnType == typeof(Task),

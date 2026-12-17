@@ -1,11 +1,19 @@
 import copy
+import hashlib
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+from pydantic import ValidationError
+
 from advisor.decision_core import DecisionCandidate, DecisionRequest, PolicyRegistry
 from advisor.golden_set import load_golden_set, world_request
 from advisor.neow import NEOW_BLESSING, NeowPolicy
+from realtime.processor import RealtimeEventProcessor, RealtimeEventValidationError
+from realtime.protocol import GameStateEvent
 from storage.relational import RelationalRepository
 from storage.release_database import build_release_database
 
@@ -128,6 +136,142 @@ class NeowPolicyTests(unittest.TestCase):
             self.policy.recommend(DecisionRequest.create(
                 decision_id="x", decision_type="card_reward", world=request.world, candidates=request.candidates,
             ))
+
+
+SCISSORS_ID = "event:PRECISE_SCISSORS_TEST"
+
+
+def scissors_candidate(**payload_extra):
+    # Shape emitted by EventDecisionObserver/VerifiedEventEffectReader for an
+    # AncientEventModel option whose EventOption.Relic is PreciseScissors.
+    return {
+        "candidate_id": SCISSORS_ID,
+        "kind": "neow_blessing",
+        "entity_id": "PRECISE_SCISSORS",
+        "label": "精密剪刀",
+        "eligible": True,
+        "unavailable_reason": None,
+        "costs": [],
+        "payload": {
+            "blessing_id": "PRECISE_SCISSORS",
+            "stage_id": "PAGE_0123456789ABCDEF",
+            "option_id": "PRECISE_SCISSORS",
+            "effects": [{
+                "kind": "remove_card", "amount": 1, "min_amount": None, "max_amount": None,
+                "entity_type": "cards", "entity_id": None, "target_mode": "choose",
+                "certainty": "exact", "source_code": "game_api:precise_scissors_remove",
+                "child_decision_type": None,
+            }],
+            **payload_extra,
+        },
+    }
+
+
+class PreciseScissorsChildDecisionTests(unittest.TestCase):
+    """PRECISE_SCISSORS ancient option links to an exact deck_edit/remove child (TASK-032 P1-5)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.repository = RelationalRepository(os.path.join(cls.temporary.name, "scissors.db"))
+        cls.repository.sync_catalog(ROOT / "data" / "knowledge.json")
+        cls.base = json.loads((ROOT / "protocol" / "state-event.example.json").read_text(encoding="utf-8"))
+        cls.schema = Draft202012Validator(
+            json.loads((ROOT / "protocol" / "state-event.schema.json").read_text(encoding="utf-8"))
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def event(self, event_type, candidates, *, sequence, source, parent=None, decision_id):
+        payload = copy.deepcopy(self.base)
+        payload.update({
+            "event_id": f"scissors-run:{event_type}:{sequence}",
+            "event_type": event_type,
+            "run_id": "scissors-run",
+            "decision_id": decision_id,
+            "sequence": sequence,
+            "state_revision": sequence,
+            "options": [],
+            "candidates": candidates,
+            "decision_parent": parent,
+            "map_context": None,
+            "decision": {"can_skip": False, "can_reroll": False, "reward_source": source},
+        })
+        return GameStateEvent.model_validate(payload)
+
+    def close(self, processor, parent_event, selected):
+        closed = parent_event.model_dump(mode="json")
+        sequence = parent_event.sequence + 1
+        closed.update({
+            "event_id": f"{parent_event.run_id}:decision_closed:{sequence}",
+            "event_type": "decision_closed", "sequence": sequence, "state_revision": sequence,
+            "decision": None, "candidates": [], "decision_parent": None,
+            "parent_event_id": parent_event.event_id,
+            "outcome": {"kind": "selected", "selected_candidate_id": selected,
+                        "selected_card": None, "selected_option_index": None},
+        })
+        return processor.process(GameStateEvent.model_validate(closed))
+
+    def test_exact_remove_choose_one_passes_strict_protocol(self):
+        parent = self.event("neow_choice", [scissors_candidate()], sequence=1, source="NEOW",
+                            decision_id="scissors:neow")
+        self.assertEqual(list(self.schema.iter_errors(parent.model_dump(mode="json"))), [])
+        effect = parent.candidates[0].payload.effects[0]
+        self.assertEqual((effect.kind, effect.target_mode, effect.amount, effect.certainty),
+                         ("remove_card", "choose", 1, "exact"))
+        self.assertIsNone(parent.candidates[0].payload.deck_edit_targets)
+
+    def test_neow_blessing_still_rejects_deck_edit_targets(self):
+        targets = {"operation": "remove", "source_code": "game_api:test",
+                   "targets": [{"target_id": "deck:0", "card": "STRIKE_IRONCLAD", "upgrades": 0}]}
+        with self.assertRaisesRegex(ValidationError, "deck_edit_targets"):
+            self.event("neow_choice", [scissors_candidate(deck_edit_targets=targets)], sequence=1,
+                       source="NEOW", decision_id="scissors:neow")
+
+    def test_selecting_scissors_expects_and_accepts_a_remove_deck_edit_child(self):
+        processor = RealtimeEventProcessor(self.repository)
+        parent = self.event("neow_choice", [scissors_candidate()], sequence=1, source="NEOW",
+                            decision_id="scissors:neow")
+        processor.process(parent)
+        close = self.close(processor, parent, SCISSORS_ID)
+        expectation = close["child_expectation"]
+        self.assertEqual(expectation["child_decision_type"], "deck_edit")
+        self.assertEqual(expectation["operation"], "remove")
+        self.assertEqual(expectation["source_type"], "neow_choice")
+        parent_context = {
+            "decision_id": "scissors:neow",
+            "candidate_id": SCISSORS_ID,
+            "source_type": "neow_choice",
+            "source_id": "SOURCE_" + hashlib.sha256(SCISSORS_ID.encode("utf-8")).hexdigest()[:24].upper(),
+        }
+        child = self.event("deck_edit", [{
+            "candidate_id": "remove:STRIKE_IRONCLAD", "kind": "deck_edit", "entity_id": "STRIKE_IRONCLAD",
+            "label": "打击", "eligible": True, "unavailable_reason": None, "costs": [],
+            "payload": {"operation": "remove", "upgrades": 0, "target_candidate_ids": []},
+        }], sequence=3, source="DECK_EDIT", parent=parent_context, decision_id="scissors:deck_edit")
+        self.assertEqual(processor.process(child)["status"], "processed")
+
+    def test_selecting_scissors_rejects_non_remove_deck_edit_child(self):
+        processor = RealtimeEventProcessor(self.repository)
+        parent = self.event("neow_choice", [scissors_candidate()], sequence=1, source="NEOW",
+                            decision_id="scissors:neow")
+        processor.process(parent)
+        self.close(processor, parent, SCISSORS_ID)
+        parent_context = {
+            "decision_id": "scissors:neow",
+            "candidate_id": SCISSORS_ID,
+            "source_type": "neow_choice",
+            "source_id": "SOURCE_" + hashlib.sha256(SCISSORS_ID.encode("utf-8")).hexdigest()[:24].upper(),
+        }
+        wrong_child = self.event("deck_edit", [{
+            "candidate_id": "upgrade:STRIKE_IRONCLAD", "kind": "deck_edit", "entity_id": "STRIKE_IRONCLAD",
+            "label": "打击", "eligible": True, "unavailable_reason": None, "costs": [],
+            "payload": {"operation": "upgrade", "upgrades": 0, "target_candidate_ids": []},
+        }], sequence=3, source="DECK_EDIT", parent=parent_context, decision_id="scissors:deck_edit_bad")
+        with self.assertRaisesRegex(RealtimeEventValidationError, "operation does not match parent expectation"):
+            processor.process(wrong_child)
 
 
 if __name__ == "__main__":

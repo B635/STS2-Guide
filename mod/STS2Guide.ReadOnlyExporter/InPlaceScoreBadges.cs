@@ -41,11 +41,19 @@ internal sealed class InPlaceScoreBadges
             return;
         }
 
-        var viewportRect = ToBadgeRect(owner.GetViewport().GetVisibleRect());
+        var viewport = owner.GetViewport();
+        if (viewport is null)
+        {
+            Clear();
+            return;
+        }
+        var viewportRect = ToBadgeRect(viewport.GetVisibleRect());
         var clipRect = viewportRect;
         if (clipControl is not null)
         {
-            if (!GodotObject.IsInstanceValid(clipControl) || !clipControl.IsVisibleInTree())
+            if (!GodotObject.IsInstanceValid(clipControl)
+                || !clipControl.IsInsideTree()
+                || !clipControl.IsVisibleInTree())
             {
                 Clear();
                 return;
@@ -65,7 +73,9 @@ internal sealed class InPlaceScoreBadges
         for (var index = 0; index < targets.Count; index++)
         {
             var target = targets[index];
-            if (!GodotObject.IsInstanceValid(target.Anchor)
+            if (target.Anchor is null
+                || !GodotObject.IsInstanceValid(target.Anchor)
+                || !target.Anchor.IsInsideTree()
                 || !target.Anchor.IsVisibleInTree())
             {
                 continue;
@@ -120,7 +130,10 @@ internal sealed class InPlaceScoreBadges
     internal void Hide()
     {
         if (_overlay is not null && GodotObject.IsInstanceValid(_overlay))
+        {
+            _overlay.Visible = false;
             _overlay.QueueFree();
+        }
         _overlay = null;
         _owner = null;
         _pool.Clear();
@@ -131,8 +144,10 @@ internal sealed class InPlaceScoreBadges
         if (ReferenceEquals(_owner, owner)
             && _overlay is not null
             && GodotObject.IsInstanceValid(_overlay)
+            && _overlay.IsInsideTree()
             && ReferenceEquals(_overlay.GetParent(), owner))
         {
+            _overlay.Visible = true;
             return;
         }
 
@@ -157,13 +172,23 @@ internal sealed class InPlaceScoreBadges
             _overlay!.AddChild(view.Node);
             _pool.Add(view);
         }
-        return _pool[index];
+        var current = _pool[index];
+        if (!GodotObject.IsInstanceValid(current.Node)
+            || !current.Node.IsInsideTree()
+            || !ReferenceEquals(current.Node.GetParent(), _overlay))
+        {
+            current = new BadgeView(index);
+            _overlay!.AddChild(current.Node);
+            _pool[index] = current;
+        }
+        return current;
     }
 
     private static BadgeRect ResolveTargetRect(Control anchor, Control? hitbox)
     {
         if (hitbox is not null
             && GodotObject.IsInstanceValid(hitbox)
+            && hitbox.IsInsideTree()
             && hitbox.IsVisibleInTree())
         {
             var hitboxRect = hitbox.GetGlobalRect();

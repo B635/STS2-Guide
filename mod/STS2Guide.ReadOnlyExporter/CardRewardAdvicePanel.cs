@@ -145,7 +145,11 @@ internal static class CardRewardAdvicePanel
                 }
 
                 _screen = screen;
-                _cardHolders = CollectCardHolders(screen, _pending.Options.Count);
+                _cardHolders = CollectVerifiedCardHolders(
+                    screen,
+                    _pending.Options,
+                    requireInTree: false
+                );
                 _lastRows = null;
                 if (_pending.CanSkip)
                 {
@@ -230,6 +234,7 @@ internal static class CardRewardAdvicePanel
             if (_screen is null
                 || _pending is null
                 || !GodotObject.IsInstanceValid(_screen)
+                || !_screen.IsInsideTree()
                 || !ContextDrawer.IsVisible(_drawerHandle))
             {
                 HideInternal();
@@ -492,24 +497,77 @@ internal static class CardRewardAdvicePanel
 
     private static List<NGridCardHolder> CollectCardHolders(
         NCardRewardSelectionScreen screen,
-        int expectedCount)
+        int expectedCount,
+        bool requireInTree)
     {
         var holders = new List<NGridCardHolder>();
-        if (CardRowField?.GetValue(screen) is not Control cardRow)
+        if (!GodotObject.IsInstanceValid(screen)
+            || (requireInTree && !screen.IsInsideTree()))
+        {
             return holders;
+        }
+        if (CardRowField?.GetValue(screen) is not Control cardRow
+            || !GodotObject.IsInstanceValid(cardRow)
+            || (requireInTree && !cardRow.IsInsideTree()))
+        {
+            return holders;
+        }
         foreach (var child in cardRow.GetChildren())
         {
-            if (child is NGridCardHolder { CardModel: not null } holder)
+            if (child is NGridCardHolder holder)
+            {
+                if (!GodotObject.IsInstanceValid(holder)
+                    || (requireInTree && !holder.IsInsideTree())
+                    || holder.CardModel is null)
+                {
+                    return [];
+                }
                 holders.Add(holder);
+            }
         }
         return holders.Count == expectedCount ? holders : [];
+    }
+
+    private static List<NGridCardHolder> CollectVerifiedCardHolders(
+        NCardRewardSelectionScreen screen,
+        IReadOnlyList<PendingDecisionOptionView> options,
+        bool requireInTree)
+    {
+        var holders = CollectCardHolders(screen, options.Count, requireInTree);
+        if (holders.Count != options.Count)
+        {
+            return [];
+        }
+        for (var index = 0; index < holders.Count; index++)
+        {
+            if (!HolderShowsOption(holders[index], options[index], index))
+            {
+                return [];
+            }
+        }
+        return holders;
     }
 
     private static void SyncBadges()
     {
         if (_screen is null || _pending is null || _lastRows is null
-            || _cardHolders.Count != _pending.Options.Count
-            || _lastRows.Count < _cardHolders.Count)
+            || !InPlaceBadgeBinding.IsLive(_screen))
+        {
+            Badges.Clear();
+            return;
+        }
+        // Re-verify the bound holders on every refresh: same-count candidate
+        // replacement, reroll, reorder or a freed/detached holder must clear
+        // all badges until the live holders match the advice again.
+        var pending = _pending;
+        var live = CollectCardHolders(_screen, pending.Options.Count, requireInTree: true);
+        if (!InPlaceBadgeBinding.CanAttach(
+            _cardHolders,
+            live,
+            pending.Options.Count,
+            _lastRows.Count,
+            InPlaceBadgeBinding.IsLive,
+            (holder, index) => HolderShowsOption(holder, pending.Options[index], index)))
         {
             Badges.Clear();
             return;
@@ -528,6 +586,34 @@ internal static class CardRewardAdvicePanel
         }
         Badges.Sync(_screen, targets);
     }
+
+    private static bool HolderShowsOption(
+        NGridCardHolder holder,
+        PendingDecisionOptionView expected,
+        int index)
+    {
+        try
+        {
+            return holder.CardModel is { } model
+                && OptionMatches(RunStateReader.ReadDecisionOption(model), expected, index);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool OptionMatches(
+        DecisionOption actual,
+        PendingDecisionOptionView expected,
+        int index)
+        => expected.CandidateId == $"{index}:{actual.Card}"
+            && actual.Card == expected.CardId
+            && actual.Upgrades == expected.Upgrades
+            && actual.Enchantment == expected.Enchantment
+            && actual.EnchantmentAmount == expected.EnchantmentAmount
+            && actual.Affliction == expected.Affliction
+            && actual.AfflictionAmount == expected.AfflictionAmount;
 
     private static bool TryReadString(
         JsonElement element,
@@ -576,14 +662,19 @@ internal static class CardRewardAdvicePanel
         try
         {
             var cardRow = CardRowField?.GetValue(screen) as Control;
-            if (cardRow is null)
+            if (cardRow is null || !GodotObject.IsInstanceValid(cardRow))
             {
                 return false;
             }
             foreach (var child in cardRow.GetChildren())
             {
-                if (child is NGridCardHolder { CardModel: { } model })
+                if (child is NGridCardHolder holder)
                 {
+                    if (!GodotObject.IsInstanceValid(holder)
+                        || holder.CardModel is not { } model)
+                    {
+                        return false;
+                    }
                     visible.Add(RunStateReader.ReadDecisionOption(model));
                     // The visible game model owns the localized title even
                     // when the backend has never produced an advice file.
@@ -598,15 +689,7 @@ internal static class CardRewardAdvicePanel
             }
             for (var index = 0; index < visible.Count; index++)
             {
-                var actual = visible[index];
-                var expected = pending.Options[index];
-                if (expected.CandidateId != $"{index}:{actual.Card}"
-                    || actual.Card != expected.CardId
-                    || actual.Upgrades != expected.Upgrades
-                    || actual.Enchantment != expected.Enchantment
-                    || actual.EnchantmentAmount != expected.EnchantmentAmount
-                    || actual.Affliction != expected.Affliction
-                    || actual.AfflictionAmount != expected.AfflictionAmount)
+                if (!OptionMatches(visible[index], pending.Options[index], index))
                 {
                     return false;
                 }

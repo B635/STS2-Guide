@@ -35,6 +35,10 @@ internal static class VerifiedEventEffectReader
     private const int MaxRepeatedEffects = 8;
 
     private const string NeowPearlKey = "NEOW.pages.INITIAL.options.GOLDEN_PEARL";
+    // Pseudo event id for an option of any AncientEventModel whose
+    // EventOption.Relic is exactly the given relic type; the effect is the
+    // relic's own AfterObtained, not something read from the option text.
+    internal const string AncientRelicOptionEventId = "ANCIENT_RELIC_OPTION";
     private const string AbyssalAbstainKey = "ABYSSAL_BATHS.pages.INITIAL.options.ABSTAIN";
     private const string AbyssalExitKey = "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS";
     private const string AromaMaintainControlKey = "AROMA_OF_CHAOS.pages.INITIAL.options.MAINTAIN_CONTROL";
@@ -127,6 +131,19 @@ internal static class VerifiedEventEffectReader
             {
                 return BundleFromObservedFacts(new ObservedEventFacts(
                     "NEOW", key, "GOLDEN_PEARL", option.Relic.DynamicVars.Gold.BaseValue));
+            }
+
+            // Ancient options are AncientEventModel.RelicOption -> RelicCmd.Obtain.
+            // PreciseScissors.AfterObtained (facts.json relics:PRECISE_SCISSORS,
+            // fingerprint-locked): CardSelectCmd.FromDeckForRemoval(Owner,
+            // CardSelectorPrefs(RemoveSelectionPrompt, DynamicVars.Cards.IntValue))
+            // -> RemoveFromDeck. Exact relic type and observed count == 1 only.
+            if (model is AncientEventModel
+                && option.Relic?.GetType() == typeof(RelicModels.PreciseScissors))
+            {
+                return BundleFromObservedFacts(new ObservedEventFacts(
+                    AncientRelicOptionEventId, key, "PRECISE_SCISSORS",
+                    Count: option.Relic.DynamicVars.Cards.IntValue));
             }
 
             if (modelType == typeof(EventModels.AbyssalBaths) && option.Relic is null)
@@ -643,6 +660,17 @@ internal static class VerifiedEventEffectReader
             && TryReadExactInt(facts.PrimaryAmount, false, out var pearlGold))
         {
             return Single(Exact("gold_delta", pearlGold, "game_api:golden_pearl_gold"));
+        }
+
+        // Ancient relic option: PreciseScissors pickup = choose 1 removable card.
+        if (e == AncientRelicOptionEventId)
+        {
+            if (r == "PRECISE_SCISSORS" && facts.PrimaryAmount is null
+                && facts.SecondaryAmount is null && facts.Count == 1 && t is null)
+            {
+                return Single(ChooseCardEdit("remove_card", "game_api:precise_scissors_remove"));
+            }
+            return UnknownBundle();
         }
 
         // 1. AbyssalBaths

@@ -132,6 +132,7 @@ internal static class GenericAdviceController
         {
             if (_owner is null || _pending is null
                 || !GodotObject.IsInstanceValid(_owner)
+                || !_owner.IsInsideTree()
                 || !ContextDrawer.IsVisible(_drawer))
             {
                 HideInternal();
@@ -384,7 +385,8 @@ internal static class GenericAdviceController
 
     private static void SyncBadges()
     {
-        if (_owner is null || _pending is null || _lastAdviceById is null)
+        if (_owner is null || _pending is null || _lastAdviceById is null
+            || !InPlaceBadgeBinding.IsLive(_owner))
         {
             Badges.Clear();
             return;
@@ -394,13 +396,22 @@ internal static class GenericAdviceController
             double? leaveScore = _lastAdviceById.TryGetValue("leave", out var leaveAdvice)
                 ? leaveAdvice.Score
                 : null;
-            var targets = MerchantObserver.ResolveBadges(merchantOwner, _lastAdviceById, leaveScore);
+            var targets = MerchantObserver.ResolveBadges(
+                merchantOwner,
+                _pending.DecisionId,
+                _lastAdviceById,
+                leaveScore
+            );
             Badges.Sync(merchantOwner, targets);
             return;
         }
         if (_pending.EventType == "deck_edit" && _owner is NCardGridSelectionScreen gridOwner)
         {
-            var (targets, clipControl) = DeckEditObserver.ResolveBadges(gridOwner, _lastAdviceById);
+            var (targets, clipControl) = DeckEditObserver.ResolveBadges(
+                gridOwner,
+                _pending.DecisionId,
+                _lastAdviceById
+            );
             Badges.Sync(gridOwner, targets, clipControl);
             return;
         }

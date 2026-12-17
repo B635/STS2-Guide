@@ -22,6 +22,8 @@ public partial class Main : Control
             await CheckReasonsAndNames();
             await CheckExpandedScrollingAndNarrowRoute();
             await CheckCompactExpandToggleAndReset();
+            await CheckInPlaceBadgeBindingLifecycle();
+            await CheckKeyedScreenBadgeLifecycle();
             GD.Print("DRAWER_LAYOUT_PASS");
             GetTree().Quit();
         }
@@ -227,6 +229,361 @@ public partial class Main : Control
         Require(nextButton.Visible && nextButton.Text == "展开其余 3 项 ▾",
             "New decision must reset drawer to collapsed state.");
         ContextDrawer.Hide(next);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private async Task CheckInPlaceBadgeBindingLifecycle()
+    {
+        GetWindow().Size = new Vector2I(1280, 720);
+        var screen = new Control { Name = "MockCardRewardScreen", Size = new Vector2(1280, 720) };
+        var cardRow = new Control { Name = "MockCardRow", Size = new Vector2(1280, 720) };
+        screen.AddChild(cardRow);
+        AddChild(screen);
+
+        var ids = new Dictionary<Control, string>(ReferenceEqualityComparer.Instance);
+        Control Holder(string id, float x)
+        {
+            var holder = new Control { Position = new Vector2(x, 180), Size = new Vector2(180, 260) };
+            cardRow.AddChild(holder);
+            ids[holder] = id;
+            return holder;
+        }
+        var expected = new[] { "0:ANGER", "1:BASH", "2:CLASH" };
+        var scores = new[] { (Score: (double?)78.0, Recommended: true), (61.0, false), (45.0, false) };
+        var badges = new InPlaceScoreBadges();
+        var deadProbes = 0;
+
+        bool Shows(Control holder, int index)
+        {
+            if (!GodotObject.IsInstanceValid(holder)) deadProbes++;
+            return ids.TryGetValue(holder, out var actual) && actual == expected[index];
+        }
+
+        IReadOnlyList<Control> LiveRow()
+            => cardRow.GetChildren().OfType<Control>().ToList();
+
+        bool Sync(IReadOnlyList<Control> bound, IReadOnlyList<Control>? live = null, int rows = 4)
+        {
+            var current = live ?? LiveRow();
+            if (!InPlaceBadgeBinding.CanAttach(bound, current, expected.Length, rows,
+                InPlaceBadgeBinding.IsLive, Shows))
+            {
+                badges.Clear();
+                return false;
+            }
+            var targets = Enumerable.Range(0, bound.Count)
+                .Select(i => new InPlaceBadgeTarget(bound[i], null, scores[i].Score, scores[i].Recommended))
+                .ToList();
+            badges.Sync(screen, targets);
+            return true;
+        }
+
+        List<PanelContainer> VisibleBadges()
+        {
+            var overlay = screen.FindChild("STS2GuideInPlaceBadges", false, false) as Control;
+            if (overlay is null || !GodotObject.IsInstanceValid(overlay) || !overlay.Visible)
+                return [];
+            return overlay.GetChildren().OfType<PanelContainer>()
+                .Where(node => GodotObject.IsInstanceValid(node) && node.Visible)
+                .ToList();
+        }
+
+        string BadgeText(PanelContainer badge)
+            => badge.GetChildren().OfType<Label>().Single().Text;
+
+        var a = Holder("0:ANGER", 120);
+        var b = Holder("1:BASH", 420);
+        var c = Holder("2:CLASH", 720);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        var bound = new[] { a, b, c };
+        Require(Sync(bound), "Verified holders must attach badges");
+        var shown = VisibleBadges();
+        Require(shown.Count == 3
+            && BadgeText(shown[0]) == "★ 78.0"
+            && BadgeText(shown[1]) == "61.0"
+            && BadgeText(shown[2]) == "45.0",
+            "Initial verified sync must paint exact scores on all 3 holders");
+        Require(shown[0].GlobalPosition.X < shown[1].GlobalPosition.X
+            && shown[1].GlobalPosition.X < shown[2].GlobalPosition.X,
+            "Badges must align left-to-right with their bound holders");
+
+        Require(!Sync(bound, rows: 2) && VisibleBadges().Count == 0,
+            "Missing advice rows must clear badges");
+        Require(!InPlaceBadgeBinding.CanAttach(Array.Empty<Control>(), Array.Empty<Control>(), 0, 1,
+            InPlaceBadgeBinding.IsLive, Shows), "Empty binding must not attach");
+        Require(!Sync(new[] { a, a, c }, new[] { a, a, c }) && VisibleBadges().Count == 0,
+            "Duplicate holder must clear badges");
+        Require(Sync(bound) && VisibleBadges().Count == 3, "Valid holders must recover badges");
+
+        // 1. Same-count replacement: replace middle holder object in place.
+        var replacement = new Control { Position = new Vector2(420, 180), Size = new Vector2(180, 260) };
+        ids[replacement] = "1:BASH";
+        cardRow.RemoveChild(b);
+        cardRow.AddChild(replacement);
+        cardRow.MoveChild(replacement, 1);
+        Require(!Sync(bound) && VisibleBadges().Count == 0,
+            "Same-count holder replacement must clear old badges immediately");
+        cardRow.RemoveChild(replacement);
+        cardRow.AddChild(b);
+        cardRow.MoveChild(b, 1);
+        Require(Sync(bound) && VisibleBadges().Count == 3, "Restored original holder must reattach");
+
+        // Same-count replacement: same holder object now shows a different card.
+        ids[b] = "1:BLOODLETTING";
+        Require(!Sync(bound) && VisibleBadges().Count == 0,
+            "Same-count candidate identity change must clear old badges");
+        ids[b] = "1:BASH";
+        Require(Sync(bound) && VisibleBadges().Count == 3, "Restored candidate identity must reattach");
+
+        // 2. Reroll: all 3 holders replaced, even when rolled card IDs happen to match.
+        var r0 = new Control { Position = new Vector2(120, 180), Size = new Vector2(180, 260) };
+        var r1 = new Control { Position = new Vector2(420, 180), Size = new Vector2(180, 260) };
+        var r2 = new Control { Position = new Vector2(720, 180), Size = new Vector2(180, 260) };
+        ids[r0] = "0:ANGER"; ids[r1] = "1:BASH"; ids[r2] = "2:CLASH";
+        var rerolled = new[] { r0, r1, r2 };
+        foreach (var old in bound) cardRow.RemoveChild(old);
+        foreach (var fresh in rerolled) cardRow.AddChild(fresh);
+        Require(!Sync(bound) && VisibleBadges().Count == 0,
+            "Rerolled holders must clear stale badges even with identical candidate IDs");
+        // Re-binding to the verified rerolled holders with fresh scores re-attaches cleanly.
+        scores = new[] { (Score: (double?)52.0, Recommended: false), (84.0, true), (39.0, false) };
+        Require(Sync(rerolled), "Freshly verified rerolled holders must reattach badges");
+        var rerolledShown = VisibleBadges();
+        Require(rerolledShown.Count == 3
+            && BadgeText(rerolledShown[0]) == "52.0"
+            && BadgeText(rerolledShown[1]) == "★ 84.0"
+            && BadgeText(rerolledShown[2]) == "39.0",
+            "Re-verified rerolled badges must show new scores");
+
+        // 3. Holder reorder: swapping positions in the row must clear badges, never misalign.
+        cardRow.MoveChild(r1, 0);
+        Require(!Sync(rerolled) && VisibleBadges().Count == 0,
+            "Reordered holders must clear badges instead of pinning scores to wrong cards");
+        cardRow.MoveChild(r0, 0);
+        Require(Sync(rerolled) && VisibleBadges().Count == 3, "Restored holder order must reattach");
+
+        // 4. Detached from scene tree, then re-attached.
+        cardRow.RemoveChild(r1);
+        Require(!InPlaceBadgeBinding.IsLive(r1) && !Sync(rerolled, new[] { r0, r1, r2 })
+            && VisibleBadges().Count == 0,
+            "Detached holder must clear badges");
+        cardRow.AddChild(r1);
+        cardRow.MoveChild(r1, 1);
+        Require(Sync(rerolled) && VisibleBadges().Count == 3, "Re-attached holder must recover badges");
+
+        // 5. Freed holder: must clear badges without probing the freed GodotObject.
+        r2.Free();
+        Require(!InPlaceBadgeBinding.IsLive(r2) && !Sync(rerolled, new[] { r0, r1, r2 })
+            && VisibleBadges().Count == 0,
+            "Freed holder must clear badges");
+        Require(deadProbes == 0, "Identity probe touched a freed holder");
+        Require(!InPlaceBadgeBinding.IsLive(null), "Null holder is not live");
+
+        // 6. Hide hides the overlay immediately on the same frame before QueueFree.
+        var overlay = screen.FindChild("STS2GuideInPlaceBadges", false, false) as Control;
+        Require(overlay is not null && GodotObject.IsInstanceValid(overlay), "Overlay expected");
+        badges.Hide();
+        Require(!overlay!.Visible && VisibleBadges().Count == 0,
+            "Hide must make the badge overlay invisible immediately before deferred free");
+
+        foreach (var node in new[] { a, b, c, replacement })
+            node.QueueFree();
+        screen.QueueFree();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private sealed record FakeOffer(string Kind, string EntityId, int Cost, bool Stocked, bool EnoughGold);
+
+    private sealed record FakeCard(string CardId, int Upgrades, bool Eligible);
+
+    private async Task CheckKeyedScreenBadgeLifecycle()
+    {
+        GetWindow().Size = new Vector2I(1280, 720);
+        var screen = new Control { Name = "MockKeyedScreen", Size = new Vector2(1280, 720) };
+        var clip = new Control { Name = "MockGridClip", Position = new Vector2(80, 80), Size = new Vector2(900, 520) };
+        screen.AddChild(clip);
+        AddChild(screen);
+
+        Control MakeSlot(float x, float y)
+        {
+            var slot = new Control { Position = new Vector2(x, y), Size = new Vector2(150, 210) };
+            clip.AddChild(slot);
+            return slot;
+        }
+
+        // --- Merchant sequence + keyed slot verification ---
+        var offer0 = new FakeOffer("card", "ANGER", 50, true, true);
+        var offer1 = new FakeOffer("relic", "ANCHOR", 150, true, true);
+        var offer2 = new FakeOffer("potion", "FIRE_POTION", 50, false, false); // sold out
+        var liveOffers = new List<FakeOffer> { offer0, offer1, offer2 };
+        var boundOffers = new[] { offer0, offer1, offer2 };
+        var snapshots = new Dictionary<FakeOffer, FakeOffer>(ReferenceEqualityComparer.Instance)
+        {
+            [offer0] = offer0 with { },
+            [offer1] = offer1 with { },
+            [offer2] = offer2 with { },
+        };
+        var offerScores = new Dictionary<FakeOffer, (double Score, bool Rec)>(ReferenceEqualityComparer.Instance)
+        {
+            [offer0] = (71.5, true),
+            [offer1] = (55.0, false),
+        };
+
+        var slot0 = MakeSlot(100, 120);
+        var slot1 = MakeSlot(320, 120);
+        var slot2 = MakeSlot(540, 120);
+        slot2.Visible = false;
+        var slotEntries = new Dictionary<Control, FakeOffer?>(ReferenceEqualityComparer.Instance)
+        {
+            [slot0] = offer0,
+            [slot1] = offer1,
+            [slot2] = offer2,
+        };
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        bool ResolveMerchant(IReadOnlyList<Control> slots, IReadOnlyList<FakeOffer> entries,
+            out List<InPlaceBadgeTarget> targets)
+        {
+            targets = [];
+            if (!InPlaceBadgeBinding.SequencesMatch(boundOffers, entries,
+                (item, index) => snapshots.TryGetValue(item, out var snap) && item == snap))
+            {
+                return false;
+            }
+            return InPlaceBadgeBinding.TryResolveKeyed(
+                slots,
+                slot => InPlaceBadgeBinding.IsLive(slot),
+                slot => slot.IsVisibleInTree(),
+                slot => slotEntries.TryGetValue(slot, out var entry) ? entry : null,
+                allowNullKey: true,
+                checkHiddenKeys: true,
+                (slot, entry) =>
+                {
+                    if (!snapshots.TryGetValue(entry, out var snap) || entry != snap)
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    if (!entry.Stocked || !entry.EnoughGold)
+                        return (KeyedAnchorCheck.Skip, default(InPlaceBadgeTarget));
+                    if (!offerScores.TryGetValue(entry, out var advice))
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    return (KeyedAnchorCheck.Emit, new InPlaceBadgeTarget(slot, null, advice.Score, advice.Rec, 50.0));
+                },
+                out targets);
+        }
+
+        var merchantSlots = new[] { slot0, slot1, slot2 };
+        Require(ResolveMerchant(merchantSlots, liveOffers, out var merchantTargets) && merchantTargets.Count == 2,
+            "Valid merchant slots must emit badges for stocked affordable offers");
+        // Merchant reroll / same-count replacement in AllEntries.
+        var rerolledOffer = new FakeOffer("card", "BASH", 50, true, true);
+        Require(!ResolveMerchant(merchantSlots, new[] { rerolledOffer, offer1, offer2 }, out merchantTargets)
+            && merchantTargets.Count == 0,
+            "Merchant same-count replacement must fail closed");
+        // Merchant reorder in AllEntries.
+        Require(!ResolveMerchant(merchantSlots, new[] { offer1, offer0, offer2 }, out merchantTargets)
+            && merchantTargets.Count == 0,
+            "Merchant entry reorder must fail closed");
+        // Hidden sold slot suddenly pointing to an unknown/restocked entry must fail closed.
+        slotEntries[slot2] = rerolledOffer;
+        Require(!ResolveMerchant(merchantSlots, liveOffers, out merchantTargets) && merchantTargets.Count == 0,
+            "Hidden merchant slot replaced with unknown entry must fail closed");
+        slotEntries[slot2] = offer2;
+        // Price/state mutation on snapshot mismatch must fail closed.
+        snapshots[offer0] = offer0 with { Cost = 25 };
+        Require(!ResolveMerchant(merchantSlots, liveOffers, out merchantTargets) && merchantTargets.Count == 0,
+            "Mutated merchant offer cost must fail closed");
+        snapshots[offer0] = offer0 with { };
+        // Detached merchant slot must fail closed.
+        clip.RemoveChild(slot1);
+        Require(!ResolveMerchant(merchantSlots, liveOffers, out merchantTargets) && merchantTargets.Count == 0,
+            "Detached merchant slot must fail closed");
+        clip.AddChild(slot1);
+        Require(ResolveMerchant(merchantSlots, liveOffers, out merchantTargets) && merchantTargets.Count == 2,
+            "Re-attached merchant slot must recover");
+
+        // --- Deck-edit virtualized grid verification ---
+        var cardA = new FakeCard("STRIKE_IRONCLAD", 0, true);
+        var cardB = new FakeCard("BASH", 0, true);
+        var cardC = new FakeCard("ASCENDERS_BANE", 0, false);
+        var cardSnaps = new Dictionary<FakeCard, (FakeCard Snap, double Score, bool Rec)>(ReferenceEqualityComparer.Instance)
+        {
+            [cardA] = (cardA with { }, 42.0, false),
+            [cardB] = (cardB with { }, 81.0, true),
+            [cardC] = (cardC with { }, 0.0, false),
+        };
+        var h0 = MakeSlot(100, 360);
+        var h1 = MakeSlot(320, 360);
+        var hHidden = MakeSlot(540, 360);
+        hHidden.Visible = false;
+        var holderCards = new Dictionary<Control, FakeCard?>(ReferenceEqualityComparer.Instance)
+        {
+            [h0] = cardA,
+            [h1] = cardB,
+            [hHidden] = null,
+        };
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        bool ResolveGrid(IReadOnlyList<Control> holders, out List<InPlaceBadgeTarget> targets)
+            => InPlaceBadgeBinding.TryResolveKeyed(
+                holders,
+                holder => InPlaceBadgeBinding.IsLive(holder),
+                holder => holder.IsVisibleInTree(),
+                holder => holderCards.TryGetValue(holder, out var card) ? card : null,
+                allowNullKey: false,
+                checkHiddenKeys: false,
+                (holder, card) =>
+                {
+                    if (!cardSnaps.TryGetValue(card, out var entry) || card != entry.Snap)
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    if (!card.Eligible)
+                        return (KeyedAnchorCheck.Skip, default(InPlaceBadgeTarget));
+                    return (KeyedAnchorCheck.Emit, new InPlaceBadgeTarget(holder, null, entry.Score, entry.Rec));
+                },
+                out targets);
+
+        Require(ResolveGrid(new[] { h0, h1, hHidden }, out var gridTargets) && gridTargets.Count == 2
+            && gridTargets[0].Score == 42.0 && gridTargets[1].Score == 81.0,
+            "Valid deck-edit grid must emit badges for visible eligible holders");
+        // Scrolling/reordering the virtualized grid keeps each card's own score attached to its holder.
+        Require(ResolveGrid(new[] { h1, h0, hHidden }, out gridTargets) && gridTargets.Count == 2
+            && ReferenceEquals(gridTargets[0].Anchor, h1) && gridTargets[0].Score == 81.0
+            && ReferenceEquals(gridTargets[1].Anchor, h0) && gridTargets[1].Score == 42.0,
+            "Deck-edit grid reorder must keep each score bound to its card");
+        // Same-count replacement with an unknown card fails closed.
+        var unknownCard = new FakeCard("POMMEL_STRIKE", 0, true);
+        holderCards[h1] = unknownCard;
+        Require(!ResolveGrid(new[] { h0, h1, hHidden }, out gridTargets) && gridTargets.Count == 0,
+            "Deck-edit grid with unknown replaced card must fail closed");
+        // Visible holder with null CardModel fails closed.
+        holderCards[h1] = null;
+        Require(!ResolveGrid(new[] { h0, h1, hHidden }, out gridTargets) && gridTargets.Count == 0,
+            "Visible deck-edit holder with null model must fail closed");
+        holderCards[h1] = cardB;
+        // Mutated card upgrade level fails closed.
+        cardSnaps[cardB] = (cardB with { Upgrades = 1 }, 81.0, true);
+        Require(!ResolveGrid(new[] { h0, h1, hHidden }, out gridTargets) && gridTargets.Count == 0,
+            "Deck-edit card upgrade mutation must fail closed");
+        cardSnaps[cardB] = (cardB with { }, 81.0, true);
+        // Clip control hidden clears real InPlaceScoreBadges immediately.
+        var badges = new InPlaceScoreBadges();
+        Require(ResolveGrid(new[] { h0, h1, hHidden }, out gridTargets) && gridTargets.Count == 2,
+            "Deck-edit grid must recover after state restores");
+        badges.Sync(screen, gridTargets, clip);
+        var overlay = screen.FindChild("STS2GuideInPlaceBadges", false, false) as Control;
+        Require(overlay is not null
+            && overlay.GetChildren().OfType<PanelContainer>().Count(node => node.Visible) == 2,
+            "Deck-edit badges must render within visible clip control");
+        clip.Visible = false;
+        badges.Sync(screen, gridTargets, clip);
+        Require(overlay!.GetChildren().OfType<PanelContainer>().All(node => !node.Visible),
+            "Hidden clip control must clear all deck-edit badges");
+        // Freed holder fails closed before any probe.
+        hHidden.Free();
+        Require(!ResolveGrid(new[] { h0, h1, hHidden }, out gridTargets) && gridTargets.Count == 0,
+            "Freed deck-edit holder must fail closed");
+
+        badges.Hide();
+        screen.QueueFree();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 

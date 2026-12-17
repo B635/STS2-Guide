@@ -81,27 +81,18 @@ internal static class DeckEditObserver
                 return;
             }
             var candidates = new List<DecisionCandidateEnvelope>();
-            var byCard = new Dictionary<CardModel, string>(
+            var byCard = new Dictionary<CardModel, DeckEditCardIdentity>(
                 ReferenceEqualityComparer.Instance
             );
             for (var index = 0; index < cards.Count; index++)
             {
                 var card = cards[index];
-                var cardId = StableIds.FromType(
-                    card.GetType(),
-                    "Model",
-                    "Card"
-                );
+                var cardId = ReadCardId(card);
+                var upgrades = card.CurrentUpgradeLevel;
                 var candidateId =
                     $"{operation}:{index}:{cardId}:"
-                    + card.CurrentUpgradeLevel;
-                var eligible = operation switch
-                {
-                    "upgrade" => card.IsUpgradable,
-                    "remove" => card.IsRemovable,
-                    "transform" => card.IsTransformable,
-                    _ => false,
-                };
+                    + upgrades;
+                var eligible = IsCardEligible(card, operation);
                 candidates.Add(new DecisionCandidateEnvelope
                 {
                     CandidateId = candidateId,
@@ -118,14 +109,20 @@ internal static class DeckEditObserver
                     Payload = new CandidatePayload
                     {
                         Operation = operation,
-                        Upgrades = card.CurrentUpgradeLevel,
+                        Upgrades = upgrades,
                         TargetCandidateIds = [],
                     },
                 });
-                byCard[card] = candidateId;
+                byCard[card] = new DeckEditCardIdentity(
+                    candidateId,
+                    cardId,
+                    upgrades,
+                    eligible
+                );
             }
             if (!candidates.Any(candidate => candidate.Eligible))
             {
+                Sessions.Remove(owner);
                 return;
             }
             var pending = StateEventWriter.EmitGenericDecision(
@@ -142,9 +139,14 @@ internal static class DeckEditObserver
             );
             if (pending is null)
             {
+                Sessions.Remove(owner);
                 return;
             }
-            Sessions[owner] = new DeckEditSession(byCard);
+            Sessions[owner] = new DeckEditSession(
+                pending.DecisionId,
+                operation,
+                byCard
+            );
             GenericAdviceController.Show(
                 owner,
                 pending,
@@ -208,10 +210,10 @@ internal static class DeckEditObserver
             if (selected?.Count == 1
                 && session.Candidates.TryGetValue(
                     selected[0],
-                    out var candidateId
+                    out var identity
                 ))
             {
-                StateEventWriter.EmitGenericSelected(owner, candidateId);
+                StateEventWriter.EmitGenericSelected(owner, identity.CandidateId);
             }
             else
             {
@@ -234,44 +236,91 @@ internal static class DeckEditObserver
 
     internal static (IReadOnlyList<InPlaceBadgeTarget> Targets, Control? ClipControl) ResolveBadges(
         NCardGridSelectionScreen owner,
+        string decisionId,
         IReadOnlyDictionary<string, GenericCandidateAdvice> adviceById)
     {
         lock (Gate)
         {
-            if (!Sessions.TryGetValue(owner, out var session)
+            if (!InPlaceBadgeBinding.IsLive(owner)
+                || !Sessions.TryGetValue(owner, out var session)
+                || session.DecisionId != decisionId
                 || IsPreviewVisible(owner))
             {
                 return ([], null);
             }
             if (GridField?.GetValue(owner) is not NCardGrid grid
-                || !GodotObject.IsInstanceValid(grid)
+                || !InPlaceBadgeBinding.IsLive(grid)
                 || !grid.IsVisibleInTree())
             {
                 return ([], null);
             }
-            var targets = new List<InPlaceBadgeTarget>();
-            foreach (var holder in grid.CurrentlyDisplayedCardHolders)
+            if (!InPlaceBadgeBinding.TryResolveKeyed(
+                grid.CurrentlyDisplayedCardHolders,
+                holder => InPlaceBadgeBinding.IsLive(holder),
+                holder => holder.IsVisibleInTree(),
+                holder => holder.CardModel,
+                allowNullKey: false,
+                checkHiddenKeys: false,
+                (holder, card) =>
+                {
+                    if (!session.Candidates.TryGetValue(card, out var expected)
+                        || !CardMatchesSnapshot(card, session.Operation, expected))
+                    {
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    }
+                    if (!expected.Eligible)
+                    {
+                        return (KeyedAnchorCheck.Skip, default(InPlaceBadgeTarget));
+                    }
+                    if (!adviceById.TryGetValue(expected.CandidateId, out var advice)
+                        || !advice.Eligible)
+                    {
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    }
+                    return (
+                        KeyedAnchorCheck.Emit,
+                        new InPlaceBadgeTarget(
+                            holder,
+                            holder.Hitbox,
+                            advice.Score,
+                            advice.Recommended
+                        )
+                    );
+                },
+                out var targets))
             {
-                if (!GodotObject.IsInstanceValid(holder)
-                    || !holder.IsVisibleInTree()
-                    || holder.CardModel is null)
-                {
-                    continue;
-                }
-                if (!session.Candidates.TryGetValue(holder.CardModel, out var candidateId)
-                    || !adviceById.TryGetValue(candidateId, out var advice)
-                    || !advice.Eligible)
-                {
-                    continue;
-                }
-                targets.Add(new InPlaceBadgeTarget(
-                    holder,
-                    holder.Hitbox,
-                    advice.Score,
-                    advice.Recommended
-                ));
+                return ([], null);
             }
             return (targets, grid);
+        }
+    }
+
+    private static string ReadCardId(CardModel card)
+        => StableIds.FromType(card.GetType(), "Model", "Card");
+
+    private static bool IsCardEligible(CardModel card, string operation)
+        => operation switch
+        {
+            "upgrade" => card.IsUpgradable,
+            "remove" => card.IsRemovable,
+            "transform" => card.IsTransformable,
+            _ => false,
+        };
+
+    private static bool CardMatchesSnapshot(
+        CardModel card,
+        string operation,
+        DeckEditCardIdentity expected)
+    {
+        try
+        {
+            return ReadCardId(card) == expected.CardId
+                && card.CurrentUpgradeLevel == expected.Upgrades
+                && IsCardEligible(card, operation) == expected.Eligible;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -310,8 +359,17 @@ internal static class DeckEditObserver
         return null;
     }
 
+    private readonly record struct DeckEditCardIdentity(
+        string CandidateId,
+        string CardId,
+        int Upgrades,
+        bool Eligible
+    );
+
     private sealed record DeckEditSession(
-        Dictionary<CardModel, string> Candidates
+        string DecisionId,
+        string Operation,
+        Dictionary<CardModel, DeckEditCardIdentity> Candidates
     );
 }
 

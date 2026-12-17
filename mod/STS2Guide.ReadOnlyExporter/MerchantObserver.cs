@@ -11,7 +11,7 @@ internal static class MerchantObserver
     private static readonly object Gate = new();
     private static readonly Dictionary<
         NMerchantInventory,
-        Dictionary<MerchantEntry, string>
+        MerchantSession
     > Sessions = new(ReferenceEqualityComparer.Instance);
     private static NMerchantInventory? _owner;
 
@@ -21,6 +21,7 @@ internal static class MerchantObserver
         {
             if (!ReleaseCapabilityGate.IsEnabled("merchant"))
             {
+                Sessions.Remove(owner);
                 GenericAdviceController.Hide(owner);
                 return;
             }
@@ -32,9 +33,11 @@ internal static class MerchantObserver
             if (!TryBuildCandidates(
                 owner.Inventory,
                 out var candidates,
+                out var orderedEntries,
                 out var byEntry
             ))
             {
+                Sessions.Remove(owner);
                 GenericAdviceController.Hide(owner);
                 return;
             }
@@ -51,11 +54,17 @@ internal static class MerchantObserver
             );
             if (pending is null)
             {
+                Sessions.Remove(owner);
                 GenericAdviceController.Hide(owner);
                 return;
             }
             _owner = owner;
-            Sessions[owner] = byEntry;
+            Sessions[owner] = new MerchantSession(
+                pending.DecisionId,
+                owner.Inventory,
+                orderedEntries,
+                byEntry
+            );
             GenericAdviceController.Show(
                 owner,
                 pending,
@@ -99,40 +108,70 @@ internal static class MerchantObserver
 
     internal static IReadOnlyList<InPlaceBadgeTarget> ResolveBadges(
         NMerchantInventory owner,
+        string decisionId,
         IReadOnlyDictionary<string, GenericCandidateAdvice> adviceById,
         double? leaveScore)
     {
         lock (Gate)
         {
-            if (!owner.IsOpen
-                || !Sessions.TryGetValue(owner, out var byEntry))
+            if (!InPlaceBadgeBinding.IsLive(owner)
+                || !owner.IsOpen
+                || owner.Inventory is null
+                || !Sessions.TryGetValue(owner, out var session)
+                || session.DecisionId != decisionId
+                || !ReferenceEquals(session.Inventory, owner.Inventory))
             {
                 return [];
             }
-            var targets = new List<InPlaceBadgeTarget>();
-            foreach (var slot in owner.GetAllSlots())
+            var liveEntries = owner.Inventory.AllEntries.ToList();
+            if (!InPlaceBadgeBinding.SequencesMatch(
+                session.OrderedEntries,
+                liveEntries,
+                (entry, index) => TryReadEntryIdentity(entry, out var liveIdentity)
+                    && liveIdentity == session.OrderedIdentities[index]))
             {
-                if (!GodotObject.IsInstanceValid(slot)
-                    || !slot.IsVisibleInTree()
-                    || slot.Entry is null
-                    || !slot.Entry.IsStocked
-                    || !slot.Entry.EnoughGold)
+                return [];
+            }
+            if (!InPlaceBadgeBinding.TryResolveKeyed(
+                owner.GetAllSlots(),
+                slot => InPlaceBadgeBinding.IsLive(slot),
+                slot => slot.IsVisibleInTree(),
+                slot => slot.Entry,
+                allowNullKey: true,
+                checkHiddenKeys: true,
+                (slot, entry) =>
                 {
-                    continue;
-                }
-                if (!byEntry.TryGetValue(slot.Entry, out var candidateId)
-                    || !adviceById.TryGetValue(candidateId, out var advice)
-                    || !advice.Eligible)
-                {
-                    continue;
-                }
-                targets.Add(new InPlaceBadgeTarget(
-                    slot,
-                    slot.Hitbox,
-                    advice.Score,
-                    advice.Recommended,
-                    leaveScore
-                ));
+                    if (!session.ByEntry.TryGetValue(entry, out var binding)
+                        || !TryReadEntryIdentity(entry, out var liveIdentity)
+                        || liveIdentity != binding.Identity)
+                    {
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    }
+                    if (slot.Entry is null
+                        || !slot.Entry.IsStocked
+                        || !slot.Entry.EnoughGold)
+                    {
+                        return (KeyedAnchorCheck.Skip, default(InPlaceBadgeTarget));
+                    }
+                    if (!adviceById.TryGetValue(binding.CandidateId, out var advice)
+                        || !advice.Eligible)
+                    {
+                        return (KeyedAnchorCheck.FailClosed, default(InPlaceBadgeTarget));
+                    }
+                    return (
+                        KeyedAnchorCheck.Emit,
+                        new InPlaceBadgeTarget(
+                            slot,
+                            slot.Hitbox,
+                            advice.Score,
+                            advice.Recommended,
+                            leaveScore
+                        )
+                    );
+                },
+                out var targets))
+            {
+                return [];
             }
             return targets;
         }
@@ -141,10 +180,12 @@ internal static class MerchantObserver
     private static bool TryBuildCandidates(
         MerchantInventory inventory,
         out List<DecisionCandidateEnvelope> candidates,
-        out Dictionary<MerchantEntry, string> byEntry)
+        out List<MerchantSlotBinding> orderedEntries,
+        out Dictionary<MerchantEntry, MerchantSlotBinding> byEntry)
     {
         candidates = [];
-        byEntry = new Dictionary<MerchantEntry, string>(
+        orderedEntries = [];
+        byEntry = new Dictionary<MerchantEntry, MerchantSlotBinding>(
             ReferenceEqualityComparer.Instance
         );
         var entries = inventory.AllEntries.ToList();
@@ -155,7 +196,8 @@ internal static class MerchantObserver
                 entry,
                 index,
                 inventory,
-                out var candidate
+                out var candidate,
+                out var identity
             ))
             {
                 Log.Error(
@@ -163,11 +205,18 @@ internal static class MerchantObserver
                     + "an entry did not expose a supported public model."
                 );
                 candidates = [];
+                orderedEntries = [];
                 byEntry = [];
                 return false;
             }
             candidates.Add(candidate);
-            byEntry[entry] = candidate.CandidateId;
+            var binding = new MerchantSlotBinding(
+                entry,
+                candidate.CandidateId,
+                identity
+            );
+            orderedEntries.Add(binding);
+            byEntry[entry] = binding;
         }
         candidates.Add(new DecisionCandidateEnvelope
         {
@@ -187,7 +236,8 @@ internal static class MerchantObserver
         MerchantEntry entry,
         int index,
         MerchantInventory inventory,
-        out DecisionCandidateEnvelope candidate)
+        out DecisionCandidateEnvelope candidate,
+        out MerchantEntryIdentity identity)
     {
         var stocked = entry.IsStocked;
         var eligible = stocked && entry.EnoughGold;
@@ -287,10 +337,20 @@ internal static class MerchantObserver
                 break;
             default:
                 candidate = null!;
+                identity = default;
                 return false;
         }
 
+        var cost = Math.Max(0, entry.Cost);
         var slotId = $"merchant:{offerKind}:{index}";
+        identity = new MerchantEntryIdentity(
+            offerKind,
+            entityId,
+            upgrades,
+            cost,
+            stocked,
+            eligible
+        );
         candidate = new DecisionCandidateEnvelope
         {
             CandidateId = entityId is null
@@ -306,7 +366,7 @@ internal static class MerchantObserver
                 new DecisionCost
                 {
                     Kind = "gold",
-                    Amount = Math.Max(0, entry.Cost),
+                    Amount = cost,
                     ResourceId = null,
                 },
             ],
@@ -322,6 +382,102 @@ internal static class MerchantObserver
             },
         };
         return true;
+    }
+
+    private static bool TryReadEntryIdentity(
+        MerchantEntry entry,
+        out MerchantEntryIdentity identity)
+    {
+        try
+        {
+            var stocked = entry.IsStocked;
+            var eligible = stocked && entry.EnoughGold;
+            var cost = Math.Max(0, entry.Cost);
+            switch (entry)
+            {
+                case MerchantCardEntry cardEntry
+                    when cardEntry.CreationResult?.Card is { } card:
+                    identity = new MerchantEntryIdentity(
+                        "card",
+                        StableIds.FromType(card.GetType(), "Model", "Card"),
+                        card.CurrentUpgradeLevel,
+                        cost,
+                        stocked,
+                        eligible
+                    );
+                    return true;
+                case MerchantRelicEntry relicEntry
+                    when relicEntry.Model is { } relic:
+                    identity = new MerchantEntryIdentity(
+                        "relic",
+                        StableIds.FromType(relic.GetType(), "Model", "Relic"),
+                        null,
+                        cost,
+                        stocked,
+                        eligible
+                    );
+                    return true;
+                case MerchantPotionEntry potionEntry
+                    when potionEntry.Model is { } potion:
+                    identity = new MerchantEntryIdentity(
+                        "potion",
+                        StableIds.FromType(potion.GetType(), "Model", "Potion"),
+                        null,
+                        cost,
+                        stocked,
+                        eligible
+                    );
+                    return true;
+                case MerchantCardRemovalEntry:
+                    identity = new MerchantEntryIdentity(
+                        "card_removal",
+                        null,
+                        null,
+                        cost,
+                        stocked,
+                        eligible
+                    );
+                    return true;
+                default:
+                    identity = default;
+                    return false;
+            }
+        }
+        catch
+        {
+            identity = default;
+            return false;
+        }
+    }
+
+    private readonly record struct MerchantEntryIdentity(
+        string OfferKind,
+        string? EntityId,
+        int? Upgrades,
+        int Cost,
+        bool IsStocked,
+        bool Eligible
+    );
+
+    private sealed record MerchantSlotBinding(
+        MerchantEntry Entry,
+        string CandidateId,
+        MerchantEntryIdentity Identity
+    );
+
+    private sealed class MerchantSession(
+        string decisionId,
+        MerchantInventory inventory,
+        IReadOnlyList<MerchantSlotBinding> bindings,
+        Dictionary<MerchantEntry, MerchantSlotBinding> byEntry)
+    {
+        internal string DecisionId { get; } = decisionId;
+        internal MerchantInventory Inventory { get; } = inventory;
+        internal IReadOnlyList<MerchantEntry> OrderedEntries { get; } =
+            bindings.Select(binding => binding.Entry).ToList();
+        internal IReadOnlyList<MerchantEntryIdentity> OrderedIdentities { get; } =
+            bindings.Select(binding => binding.Identity).ToList();
+        internal Dictionary<MerchantEntry, MerchantSlotBinding> ByEntry { get; } = byEntry;
     }
 
     private static ChoiceEffect EntityEffect(
