@@ -271,6 +271,24 @@ class PotionValuationBehaviorTests(unittest.TestCase):
         self.assertGreater(forge_raw, forge_upg)
         self.assertEqual(forge_upg, 0.0)
 
+    def test_star_potion_values_star_x_cards_and_keeps_honest_gaps(self):
+        regent_no_spenders = [_card("STRIKE_REGENT", 4), _card("DEFEND_REGENT", 4)]
+        regent_with_stardust = [*regent_no_spenders, _card("STARDUST", 1)]
+
+        rec_none, row_none, delta_none = self._potion_delta(
+            "STAR_POTION", character="REGENT", deck=regent_no_spenders
+        )
+        rec_sd, row_sd, delta_sd = self._potion_delta(
+            "STAR_POTION", character="REGENT", deck=regent_with_stardust
+        )
+        self.assertEqual(delta_none, 0.0)
+        self.assertTrue(any("无耗星牌" in f.get("message", "") for f in row_none.factors))
+
+        self.assertGreater(delta_sd, 0.0)
+        self.assertFalse(any("无耗星牌" in f.get("message", "") for f in row_sd.factors))
+        self.assertTrue(any("1 张耗星牌" in f.get("message", "") for f in row_sd.factors))
+        self.assertIn("card_effect_unsupported:STARDUST:star_cost:X", rec_sd.data_gaps)
+
     def test_unknown_unknowable_and_multiplayer_potions_stay_unscored_without_blocking(self):
         custom_facts = copy.deepcopy(load_potion_facts())
         custom_facts["potions"]["MULTIPLAYER_BREW"] = {

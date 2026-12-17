@@ -167,6 +167,7 @@ class _Totals:
     channels: Dict[str, float] = field(default_factory=dict)
     orb_passives: Dict[str, float] = field(default_factory=dict)
     evokes: float = 0.0
+    evoke_consumes: float = 0.0
     slot_gain: float = 0.0
     orb_single: float = 0.0
     orb_all: float = 0.0
@@ -274,8 +275,12 @@ class _Engine:
             or any((mechanic.get("effect") or {}).get("kind") == "upgrade_cards" for mechanic in mechanic_sources)
         )
         self.arrow_cards = [(key, count) for key, card, count in self.entries if card.shoots_arrow]
-        self.star_cards = [(key, count, card.star_cost) for key, card, count in self.entries if card.star_cost]
-        self.sly = [card for card in self.cards if card.sly]
+        self.star_cards = [(key, card, count, card.star_cost) for key, card, count in self.entries if card.star_cost]
+        self.sly_cards = [(key, card, count) for key, card, count in self.entries if card.sly]
+        self.upgraded_base_copies = {
+            id(c.upgraded_profile): float(grouped[id(c)][1])
+            for c in self.upgradable
+        }
         self.retained_costs = [(key, count) for key, card, count in self.entries
                                if card.retain and card.cost is not None and not card.x_cost]
         self.melody_cards = {
@@ -341,7 +346,7 @@ class _Engine:
         self.known_set = {id(c) for c in self.known}
         self.deck_counts = {
             "OstyAttack": float(sum(1 for c in self.known if "OstyAttack" in c.tags)),
-            "star_cost": float(sum(1 for c in self.known if c.star_cost is not None)),
+            "star_cost": float(sum(1 for c in self.known if c.star_cost is not None or c.star_x)),
             "melody_cards": float(sum(1 for c in self.known if c.tags & set(MELODY_TAGS))),
             "cho_or_ki_cards": float(sum(1 for c in self.known if c.tags & {"Cho", "Ki"})),
         }
@@ -735,7 +740,7 @@ class _Engine:
             paid_afford: Dict[int, float] = {}
             paid_energy: Dict[int, float] = {}
             brick_cost: Dict[int, float] = {}
-            demand = x_rate = 0
+            demand = x_rate = 0.0
             fixed_costs = not self.cost_adjustments and not deficit
             for key, card, count in self.entries:
                 if (fixed_costs and not card.cost_rule and not card.x_cost
@@ -757,6 +762,95 @@ class _Engine:
                         demand += count * rates[key] * pe
                 else:
                     x_rate += count * rates[key]
+            offered = (
+                max(1.0, sum(n * rates[id(c)] for c, n in self.copies))
+                if (self.free_energy or self.free_stars) else 0.0
+            )
+            # Stars carry over between turns (PlayerCombatState keeps them;
+            # only death resets them). Evaluate reachability and star budget
+            # BEFORE allocating ordinary energy so unreachable star cards
+            # neither play nor steal energy from playable cards, and
+            # star-constrained cards only reserve energy for reachable plays.
+            star_factor: Dict[int, float] = {}
+            reachable_star_keys: set[int] = set()
+            free_star_share = 0.0
+            if self.star_cards:
+                fight_stars = star_supply * turns
+                free_star_share = 0.75 * min(1.0, self.free_stars / offered) if self.free_stars else 0.0
+                reachable_star_demand = 0.0
+                for key, card, count, s_cost in self.star_cards:
+                    if fight_stars + 1e-9 < s_cost:
+                        star_factor[key] = free_star_share
+                        continue
+                    avail = 1.0 if card.x_cost else (
+                        free_share[key] + paid_afford[key] if card.cost is not None else 0.0
+                    )
+                    reachable_star_keys.add(key)
+                    reachable_star_demand += count * rates[key] * avail * s_cost
+                paid_star_share = (
+                    min(1.0, star_supply / reachable_star_demand)
+                    if reachable_star_demand > 0.0 else 1.0
+                )
+                for key in reachable_star_keys:
+                    star_factor[key] = min(1.0, free_star_share + paid_star_share)
+            # Sly (CardCmd.Discard -> DiscardAndDraw): partition each Sly
+            # card's actual draw rate ``rates[key]`` between free discard-
+            # triggered plays and ordinary paid plays BEFORE energy allocation
+            # so Sly triggers conserve draw/once-per-fight limits and release
+            # energy to other paid cards.
+            sly_free: Dict[int, float] = {}
+            sly_share_map: Dict[int, float] = {}
+            if self.sly_cards and previous_discards > 0.0:
+                sly_avail = {
+                    key: (
+                        rates[key] * star_factor[key]
+                        if (key in star_factor and key not in reachable_star_keys)
+                        else rates[key]
+                    )
+                    for key, _, _ in self.sly_cards
+                }
+                sly_in_hand = sum(count * sly_avail[key] for key, _, count in self.sly_cards)
+                if sly_in_hand > 0.0:
+                    chosen_sly: Dict[int, float] = {}
+                    if previous_chosen > 0.0:
+                        for key, _, _ in self.sly_cards:
+                            avail_rate = sly_avail[key]
+                            if avail_rate <= 0.0:
+                                chosen_sly[key] = 0.0
+                                continue
+                            per_copy_rate = avail_rate / self.upgraded_base_copies.get(key, 1.0)
+                            competing = max(per_copy_rate, 1.0) + max(0.0, sly_in_hand - per_copy_rate)
+                            p_chosen = min(1.0, previous_chosen / competing)
+                            chosen_sly[key] = avail_rate * p_chosen
+                    else:
+                        chosen_sly = {key: 0.0 for key, _, _ in self.sly_cards}
+                    random_discards = max(0.0, previous_discards - previous_chosen)
+                    rem_sly_in_hand = sum(
+                        count * max(0.0, sly_avail[key] - chosen_sly[key])
+                        for key, _, count in self.sly_cards
+                    )
+                    p_random = 0.0
+                    if random_discards > 0.0 and rem_sly_in_hand > 0.0:
+                        random_pool = max(1.0, drawn - 1.0, rem_sly_in_hand)
+                        p_random = min(1.0, random_discards / random_pool)
+                    for key, _, _ in self.sly_cards:
+                        avail_rate = sly_avail[key]
+                        free_rate = min(
+                            avail_rate,
+                            chosen_sly[key] + max(0.0, avail_rate - chosen_sly[key]) * p_random,
+                        )
+                        sly_free[key] = free_rate
+                        sly_share_map[key] = (free_rate / avail_rate) if avail_rate > 0.0 else 0.0
+            if star_factor or sly_free:
+                demand = x_rate = 0.0
+                for key, card, count in self.entries:
+                    eff_rate = rates[key] * star_factor.get(key, 1.0)
+                    paid_rate = max(0.0, eff_rate - sly_free.get(key, 0.0))
+                    if not card.x_cost:
+                        if card.cost is not None:
+                            demand += count * paid_rate * paid_energy[key]
+                    else:
+                        x_rate += count * paid_rate
             # Unplayable high-cost cards keep a size-invariant brick penalty so
             # adding unrelated 0-cost cards cannot inflate energy by diluting a
             # dead card's draw rate. In-fight upgraded profiles blend with their
@@ -768,19 +862,18 @@ class _Engine:
                 if c.cost is None or c.x_cost:
                     continue
                 if key in self.known_set:
-                    eff_brick = brick_cost[key]
+                    eff_brick = brick_cost[key] * (1.0 - sly_share_map.get(key, 0.0)) if sly_share_map else brick_cost[key]
                     if c.upgraded_profile is not None and id(c.upgraded_profile) in brick_cost:
-                        eff_brick = (
-                            (1.0 - upgraded_share) * eff_brick
-                            + upgraded_share * brick_cost[id(c.upgraded_profile)]
-                        )
+                        up_key = id(c.upgraded_profile)
+                        up_brick = brick_cost[up_key] * (1.0 - sly_share_map.get(up_key, 0.0)) if sly_share_map else brick_cost[up_key]
+                        eff_brick = (1.0 - upgraded_share) * eff_brick + upgraded_share * up_brick
                     brick_demand += n * eff_brick
                 elif key not in self.upgraded_base:
-                    brick_demand += n * rates[key] * brick_cost[key]
+                    sly_rem = (1.0 - sly_share_map.get(key, 0.0)) if sly_share_map else 1.0
+                    brick_demand += n * rates[key] * sly_rem * brick_cost[key]
             # First k plays, discounted for imperfect sequencing. A share of
             # actual payable demand cannot refund X, bricks or already free cards.
-            if self.free_energy or self.free_stars:
-                offered = max(1.0, sum(n * rates[id(c)] for c, n in self.copies))
+            if self.free_energy:
                 discount = 0.75 * min(1.0, self.free_energy / offered)
                 demand *= 1.0 - discount
                 for key in paid_energy:
@@ -789,7 +882,13 @@ class _Engine:
             playable = min(1.0, supply / demand) if demand > 0 else 1.0
             # A retained card waits in hand until it can be paid for, so it is
             # paid first; the other cards share what is left.
-            kept_demand = sum(count * rates[key] * paid_energy[key] for key, count in self.retained_costs)
+            if star_factor or sly_free:
+                kept_demand = sum(
+                    count * max(0.0, rates[key] * star_factor.get(key, 1.0) - sly_free.get(key, 0.0)) * paid_energy[key]
+                    for key, count in self.retained_costs
+                )
+            else:
+                kept_demand = sum(count * rates[key] * paid_energy[key] for key, count in self.retained_costs)
             kept_share = min(1.0, supply / kept_demand) if kept_demand > 0 else 1.0
             if kept_demand > 0 and demand > supply:
                 rest = demand - kept_demand
@@ -806,29 +905,51 @@ class _Engine:
             }
             x_spent = x_rate * x_value if x_rate > 0.0 else 0.0
             self.energy_spent = min(supply, demand + x_spent)
-            plays = {
-                key: (
-                    rates[key] * (
-                        1.0 if _has_zero_x_effect(c) else min(1.0, x_value)
-                    )
-                    if c.x_cost else (
+            if not star_factor and not sly_free:
+                plays = {
+                    key: (
                         rates[key] * (
+                            1.0 if _has_zero_x_effect(c) else min(1.0, x_value)
+                        )
+                        if c.x_cost else (
+                            rates[key] * (
+                                free_share[key] + paid_afford[key] * (kept_share if c.retain else playable)
+                            )
+                            if c.cost is not None else 0.0
+                        )
+                    )
+                    for key, c, _ in self.entries
+                }
+            else:
+                plays = {}
+                for key, c, _ in self.entries:
+                    sly_rate = sly_free.get(key, 0.0)
+                    if key in star_factor and key not in reachable_star_keys:
+                        eff_rate = rates[key] * star_factor[key]
+                    else:
+                        eff_rate = rates[key]
+                    paid_rate = max(0.0, eff_rate - sly_rate)
+                    if c.x_cost:
+                        paid_play = paid_rate * (1.0 if _has_zero_x_effect(c) else min(1.0, x_value))
+                    elif c.cost is not None:
+                        paid_play = paid_rate * (
                             free_share[key] + paid_afford[key] * (kept_share if c.retain else playable)
                         )
-                        if c.cost is not None else 0.0
-                    )
+                    else:
+                        paid_play = 0.0
+                    plays[key] = sly_rate + paid_play
+            # Enforce exact post-energy star budget conservation across
+            # reachable star cards (copies share one profile entry in ``plays``).
+            if reachable_star_keys:
+                post_star_demand = sum(
+                    count * plays[key] * s_cost
+                    for key, _, count, s_cost in self.star_cards
+                    if key in reachable_star_keys
                 )
-                for key, c, _ in self.entries
-            }
-            # Stars carry over between turns (PlayerCombatState keeps them;
-            # only death resets them): star cards share the fight's stars.
-            star_demand = sum(count * plays[key] * cost for key, count, cost in self.star_cards)
-            if star_demand > 0:
-                free = 0.75 * min(1.0, self.free_stars / offered) if self.free_stars else 0.0
-                star_playable = min(1.0, free + star_supply / star_demand)
-                # Copies share one profile (and one entry in ``plays``).
-                for key, _, _ in self.star_cards:
-                    plays[key] *= star_playable
+                if post_star_demand > 0.0:
+                    post_star_playable = min(1.0, free_star_share + star_supply / post_star_demand)
+                    for key in reachable_star_keys:
+                        plays[key] *= post_star_playable
             # Replays (Burst, Echo Form...): extra plays that cost nothing,
             # shared between the matching cards in proportion to their plays.
             for modifier, weight in ((m, w) for m, w in self.modifiers if m["modifier"] == "card_play_count"):
@@ -842,18 +963,7 @@ class _Engine:
                 # Copies share one profile (and one entry in ``plays``).
                 for key in {id(c) for c in matching}:
                     plays[key] *= 1.0 + factor
-            # Sly (CardCmd.Discard -> DiscardAndDraw): a Sly card discarded by
-            # an effect is played for free. A chosen discard takes a Sly card
-            # in hand when there is one; a random one hits a copy 1/size of the
-            # time. End-of-turn discards do not trigger it.
-            sly = self.sly
-            if sly and previous_discards > 0:
-                in_hand = len(sly) * per_turn
-                chosen = min(1.0, previous_chosen / in_hand) if in_hand > 0 else 0.0
-                random_share = max(0.0, previous_discards - previous_chosen) / size
-                for key in {id(c) for c in sly}:
-                    plays[key] += min(per_turn, per_turn * chosen + random_share)
-            played = sum(plays.values())
+            played = sum(count * plays[key] for key, _, count in self.entries)
             if play_limit is not None and played > play_limit:
                 scale = play_limit / played
                 plays = {k: v * scale for k, v in plays.items()}
@@ -1592,7 +1702,10 @@ class _Engine:
             orb = ORB_TYPES[effect["orb"]]
             totals.orb_passives[orb] = totals.orb_passives.get(orb, 0.0) + amount * times
         elif kind == "evoke_orb":
-            totals.evokes += float(effect.get("count") or 0.0) * times
+            triggers = max(0.0, float(effect.get("count") or 0.0))
+            if triggers > 0.0:
+                totals.evoke_consumes += min(1.0, triggers) * times
+                totals.evokes += triggers * times
         elif kind == "orb_slots":
             totals.slot_gain += amount * times
         elif kind == "tutor":
@@ -2030,17 +2143,36 @@ class _Engine:
         slots = max(0.0, base + totals.slot_gain * elapsed)
         if slots <= 0:
             return
-        # Average orbs held: min(slots, channel * t) over the fight.
-        if channel * turns <= slots:
-            held = channel * turns / 2.0
+        # Explicit evokes consume orbs from the channeled supply before slots
+        # fill and trigger each consumed orb ``evoke_mult`` times (e.g. Dualcast
+        # consumes 1 orb for 2 triggers, Multi-Cast consumes 1 orb for X).
+        evoke_demand = totals.evoke_consumes
+        explicit_consumed = min(channel, evoke_demand)
+        evoke_mult = (totals.evokes / evoke_demand) if evoke_demand > 0.0 else 0.0
+        net = max(0.0, channel - explicit_consumed)
+        # Average orbs held: min(slots, net * t) over the fight; consumed orbs
+        # leave the queue and stop producing passive ticks on subsequent turns.
+        if net <= 0.0:
+            held = 0.0
+            overflow = 0.0
+        elif net * turns <= slots:
+            held = net * turns / 2.0
+            overflow = 0.0
         else:
-            full_at = slots / channel
+            full_at = slots / net
             held = (slots * full_at / 2.0 + slots * (turns - full_at)) / turns
+            overflow = (net * turns - slots) / turns
         totals.orbs_held = held
-        totals.orb_kinds = min(slots, float(sum(1 for rate in totals.channels.values() if rate > 0)))
-        evokes = max(0.0, channel * turns - slots) / turns + totals.evokes * min(1.0, held)
+        totals.orb_kinds = (
+            0.0 if held <= 0.0
+            else min(slots, float(sum(1 for rate in totals.channels.values() if rate > 0)))
+        )
+        evokes = overflow + explicit_consumed * evoke_mult
         # Passives before an orb is evicted (Dark grows, Glass decays).
-        age = min(turns, slots / channel)
+        if evoke_demand <= 0.0 or net * turns > slots:
+            age = min(turns, slots / channel)
+        else:
+            age = min(turns, held / channel)
         focus = self._focus(totals)
         self.orb_evokes = {orb: evokes * rate / channel for orb, rate in totals.channels.items()}
         for orb, rate in totals.channels.items():

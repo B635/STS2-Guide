@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import math
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from advisor.decision_core import (
     CandidateAssessment,
@@ -23,6 +23,7 @@ from advisor.decision_core import (
 )
 from advisor.versions import ROUTE_POLICY_VERSION
 from advisor.boss_context import build_boss_preparation
+from storage.assembly_facts import class_to_entity_id
 from storage.relational import RelationalRepository
 
 # Messages describe existing local risk factors, not future encounters or score-point deltas.
@@ -330,6 +331,25 @@ def _validate_profile(profile: Mapping[str, Any] | None) -> tuple[Mapping[str, A
     return profile, ()
 
 
+@dataclass(frozen=True)
+class _CardResourceSpec:
+    required_stars: float = 0.0
+    requires_arrow: bool = False
+    energy_cost: float | None = None
+    once_per_fight: bool = False
+    per_play_stars: float = 0.0
+    combat_power_stars: float = 0.0
+    grants_free_stars: bool = False
+    arrow_slots_added: float = 0.0
+
+
+def _effect_amount(effect: Mapping[str, Any], upgraded: bool) -> float:
+    value = _number(effect.get("amount"))
+    if upgraded:
+        value += _number(effect.get("upgrade"))
+    return max(0.0, value)
+
+
 class RoutePolicy:
     """Transparent route scoring with one memoized path search per node."""
 
@@ -347,6 +367,7 @@ class RoutePolicy:
         self.max_search_expansions = max(1, int(max_search_expansions))
         self._encounter_pool_cache: dict[tuple[tuple[str, ...], int], Mapping[str, Mapping[str, float]]] = {}
         self._entity_cache: dict[tuple[str, str], Mapping[str, Any] | None] = {}
+        self._fact_cache: dict[tuple[str, str], Mapping[str, Any] | None] = {}
 
     def _find(self, entity_type: str, identifier: str) -> Mapping[str, Any] | None:
         # The release data does not change while the policy lives.
@@ -354,6 +375,153 @@ class RoutePolicy:
         if key not in self._entity_cache:
             self._entity_cache[key] = self.repository.find_entity(entity_type, identifier)
         return self._entity_cache[key]
+
+    def _find_fact(self, entity_type: str, identifier: str) -> Mapping[str, Any] | None:
+        key = (entity_type, str(identifier).strip().upper())
+        if key not in self._fact_cache:
+            fact = self.repository.find_assembly_fact(entity_type, identifier)
+            self._fact_cache[key] = (
+                fact if isinstance(fact, Mapping) and fact.get("status") == "converted" else None
+            )
+        return self._fact_cache[key]
+
+    def _card_resource_spec(
+        self,
+        card_id: str,
+        card: Mapping[str, Any],
+        upgrades: int,
+        horizon: float,
+    ) -> _CardResourceSpec:
+        fact = self._find_fact("cards", card_id)
+        tags = card.get("_effect_tags") or {}
+        upgraded = upgrades > 0
+        if fact is not None:
+            raw_stars = fact.get("star_cost")
+            if raw_stars == "X":
+                required_stars = 1.0
+            elif isinstance(raw_stars, Mapping):
+                required_stars = max(0.0, _number(raw_stars.get("upgraded" if upgraded else "base")))
+            else:
+                required_stars = 0.0
+            raw_cost = fact.get("cost")
+            raw_val = raw_cost.get("upgraded" if upgraded else "base") if isinstance(raw_cost, Mapping) else raw_cost
+            energy_cost = None if raw_val is None or raw_val == "X" else max(0.0, _number(raw_val))
+            keywords = set(fact.get("keywords") or ())
+            if upgraded:
+                changes = fact.get("upgrade_keywords") or {}
+                keywords -= set(changes.get("remove") or ())
+                keywords |= set(changes.get("add") or ())
+            card_effects = fact.get("effects") or ()
+            requires_arrow = any(
+                isinstance(eff, Mapping) and eff.get("kind") == "damage" and eff.get("source") == "arrow"
+                for eff in card_effects
+            )
+            once_per_fight = (
+                "Exhaust" in keywords
+                or str(fact.get("card_type") or "") == "Power"
+                or any(isinstance(eff, Mapping) and eff.get("kind") == "exhaust_self" for eff in card_effects)
+            )
+            per_play_stars = 0.0
+            combat_power_stars = 0.0
+            grants_free_stars = False
+            arrow_slots_added = 0.0
+            for eff in card_effects:
+                if not isinstance(eff, Mapping):
+                    continue
+                kind = eff.get("kind")
+                if kind == "gain_stars" and not eff.get("condition"):
+                    per_play_stars += _effect_amount(eff, upgraded)
+                elif kind == "arrow_slots":
+                    arrow_slots_added += _effect_amount(eff, upgraded)
+                elif kind == "apply_power" and eff.get("target") == "self" and eff.get("power"):
+                    pfact = self._find_fact("powers", class_to_entity_id(str(eff["power"])))
+                    if pfact is None:
+                        continue
+                    stacks = _effect_amount(eff, upgraded)
+                    duration = (pfact.get("duration") or {}).get("kind")
+                    for mech in pfact.get("mechanics") or ():
+                        if not isinstance(mech, Mapping):
+                            continue
+                        if mech.get("modifier") == "star_cost" and mech.get("set") == 0:
+                            grants_free_stars = True
+                        meff = mech.get("effect")
+                        if isinstance(meff, Mapping) and meff.get("kind") == "gain_stars":
+                            amt = _number(meff.get("amount")) + _number(meff.get("amount_per_stack")) * stacks
+                            if amt <= 0.0:
+                                continue
+                            if duration == "until_triggered":
+                                per_play_stars += amt
+                            elif mech.get("when") == "card_played":
+                                combat_power_stars += amt * 3.0 * (horizon / 2.0)
+                            else:
+                                combat_power_stars += amt * (horizon / 2.0)
+            return _CardResourceSpec(
+                required_stars=required_stars,
+                requires_arrow=requires_arrow,
+                energy_cost=energy_cost,
+                once_per_fight=once_per_fight,
+                per_play_stars=per_play_stars,
+                combat_power_stars=combat_power_stars,
+                grants_free_stars=grants_free_stars,
+                arrow_slots_added=arrow_slots_added,
+            )
+
+        if card.get("is_x_star_cost"):
+            required_stars = 1.0
+        elif card.get("star_cost") is not None:
+            required_stars = max(0.0, _number(card.get("star_cost")))
+        else:
+            required_stars = max(0.0, _number(tags.get("mechanic:star:spender")))
+        raw_cost = card.get("cost")
+        energy_cost = None if raw_cost is None or card.get("is_x_cost") else max(0.0, _number(raw_cost))
+        requires_arrow = "Shoot" in (card.get("tags") or ())
+        once_per_fight = (
+            str(card.get("type_key") or "").upper() == "POWER"
+            or _number(tags.get("self_exhaust")) > 0.0
+            or _number(tags.get("exhaust")) > 0.0
+        )
+        return _CardResourceSpec(
+            required_stars=required_stars,
+            requires_arrow=requires_arrow,
+            energy_cost=energy_cost,
+            once_per_fight=once_per_fight,
+            per_play_stars=max(0.0, _number(tags.get("mechanic:star:provider"))),
+        )
+
+    def _relic_star_supply(
+        self,
+        relic_ids: Sequence[str],
+        horizon: float,
+    ) -> tuple[float, bool]:
+        relic_stars = 0.0
+        relic_free_stars = False
+        for relic_id in relic_ids:
+            rfact = self._find_fact("relics", relic_id)
+            if rfact is not None:
+                for mech in rfact.get("mechanics") or ():
+                    if not isinstance(mech, Mapping):
+                        continue
+                    if mech.get("modifier") == "star_cost" and mech.get("set") == 0:
+                        relic_free_stars = True
+                    meff = mech.get("effect")
+                    if not isinstance(meff, Mapping) or meff.get("kind") != "gain_stars":
+                        continue
+                    amt = _number(meff.get("amount"))
+                    if amt <= 0.0:
+                        continue
+                    if mech.get("when") == "combat_start":
+                        relic_stars += amt
+                    elif isinstance(mech.get("turns"), list):
+                        fired = sum(1 for t in mech["turns"] if _number(t) <= horizon)
+                        relic_stars += amt * fired
+                    else:
+                        relic_stars += amt * horizon
+            else:
+                relic = self._find("relics", relic_id)
+                if relic is not None:
+                    rtags = relic.get("_effect_tags") or {}
+                    relic_stars += max(0.0, _number(rtags.get("mechanic:star:provider")))
+        return relic_stars, relic_free_stars
 
     def _profile(self) -> Mapping[str, Any] | None:
         if self._risk_profile is not None:
@@ -369,24 +537,83 @@ class RoutePolicy:
         def effects(entity: Mapping[str, Any]) -> Mapping[str, Any]:
             return entity.get("_effect_tags") or {}
 
+        relic_ids = list(request.world.relic_ids)
+        relic_ids.extend(relic.relic for relic in request.world.relics)
+        unique_relic_ids = _unique(relic_ids)
+
+        horizon = 6.0
+        resolved_cards: list[tuple[Any, Mapping[str, Any], int, int, _CardResourceSpec]] = []
+        cost_sum = 0.0
+        cost_count = 0
+        deck_size = 0
         for card_state in request.world.deck:
             card = self._find("cards", card_state.card)
             if card is None:
                 gaps.append(f"unknown_card:{card_state.card}")
                 continue
             count = max(1, int(card_state.count))
+            upgrades = int(card_state.upgrades)
+            spec = self._card_resource_spec(card_state.card, card, upgrades, horizon)
+            resolved_cards.append((card_state, card, count, upgrades, spec))
+            deck_size += count
+            if spec.energy_cost is not None:
+                cost_sum += count * spec.energy_cost
+                cost_count += count
+
+        # Resolve hard combat resource reachability (stars, arrow slots) from
+        # actual deck + relic supply before crediting gated cards with combat
+        # or AoE power.
+        deck_size = max(1, deck_size)
+        avg_cost = (cost_sum / cost_count) if cost_count > 0 else 1.0
+        play_share = min(1.0, 3.0 / max(1.0, 5.0 * max(0.5, avg_cost)))
+        draws = min(horizon, 5.0 * horizon / deck_size)
+        relic_stars, relic_free_stars = self._relic_star_supply(unique_relic_ids, horizon)
+        char_id = str(request.world.character or "").strip().upper()
+        character_known = bool(char_id)
+        base_arrow_slots = 1.0 if char_id == "FOOL" else 0.0
+        star_budget = relic_stars
+        has_free_stars = relic_free_stars
+        arrow_slots = base_arrow_slots
+        for _ in range(3):
+            next_stars = relic_stars
+            next_free = relic_free_stars
+            next_arrows = base_arrow_slots
+            for _, _, count, _, spec in resolved_cards:
+                if spec.required_stars > 0.0 and not has_free_stars and star_budget + 1e-9 < spec.required_stars:
+                    continue
+                if spec.requires_arrow and character_known and arrow_slots <= 0.0:
+                    continue
+                est_plays = min(1.0, draws) if spec.once_per_fight else (draws * play_share)
+                next_stars += count * (
+                    spec.per_play_stars * est_plays + spec.combat_power_stars * min(1.0, est_plays)
+                )
+                next_free = next_free or spec.grants_free_stars
+                next_arrows += count * spec.arrow_slots_added
+            if (
+                abs(next_stars - star_budget) <= 1e-9
+                and next_free == has_free_stars
+                and abs(next_arrows - arrow_slots) <= 1e-9
+            ):
+                break
+            star_budget, has_free_stars, arrow_slots = next_stars, next_free, next_arrows
+
+        for card_state, card, count, upgrades, spec in resolved_cards:
+            if spec.required_stars > 0.0 and not has_free_stars and star_budget + 1e-9 < spec.required_stars:
+                continue
+            if spec.requires_arrow and character_known and arrow_slots <= 0.0:
+                continue
             tags = effects(card)
             damage = _upgraded_stat(
                 card,
                 tags,
                 "damage",
-                int(card_state.upgrades),
+                upgrades,
             )
             block = _upgraded_stat(
                 card,
                 tags,
                 "block",
-                int(card_state.upgrades),
+                upgrades,
             )
             hits = max(
                 1.0,
@@ -394,7 +621,7 @@ class RoutePolicy:
                     card,
                     tags,
                     "hit_count",
-                    int(card_state.upgrades),
+                    upgrades,
                     default=1.0,
                 ),
             )
@@ -402,7 +629,7 @@ class RoutePolicy:
                 card,
                 tags,
                 "cards_draw",
-                int(card_state.upgrades),
+                upgrades,
             )
             if draw <= 0:
                 # Catalog variants encode draw either as `cards_draw` or as
@@ -412,13 +639,13 @@ class RoutePolicy:
                     card,
                     tags,
                     "draw",
-                    int(card_state.upgrades),
+                    upgrades,
                 )
             energy_gain = _upgraded_stat(
                 card,
                 tags,
                 "energy_gain",
-                int(card_state.upgrades),
+                upgrades,
             )
             immediate += count * damage * hits
             survival += count * block
@@ -437,7 +664,7 @@ class RoutePolicy:
                         card,
                         {},
                         tag,
-                        int(card_state.upgrades),
+                        upgrades,
                     ),
                 )
                 for tag in ("scaling", "strength", "poison", "power:doom")
@@ -448,9 +675,7 @@ class RoutePolicy:
                 + _number(tags.get("cost_reduction"))
             )
 
-        relic_ids = list(request.world.relic_ids)
-        relic_ids.extend(relic.relic for relic in request.world.relics)
-        for relic_id in _unique(relic_ids):
+        for relic_id in unique_relic_ids:
             relic = self._find("relics", relic_id)
             if relic is None:
                 gaps.append(f"unknown_relic:{relic_id}")

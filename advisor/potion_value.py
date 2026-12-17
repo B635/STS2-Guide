@@ -435,7 +435,7 @@ class PotionValuer:
                 unupgraded += 1
             if card.card_type in ("Curse", "Status") or _BASIC_CARD_RE.match(card.card_id):
                 weak_cards += 1
-            if (card.star_cost or 0.0) > 0.0:
+            if card.uses_stars:
                 star_spenders += 1
             if "OstyAttack" in card.tags:
                 osty_attacks += 1

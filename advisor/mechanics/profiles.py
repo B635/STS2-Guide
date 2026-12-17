@@ -90,6 +90,11 @@ class CardProfile:
     # Armaments...); None when it cannot be upgraded (already upgraded, or a
     # Status, Curse or Quest card) or is a generated card.
     upgraded_profile: Optional["CardProfile"] = None
+    star_x: bool = False            # variable X star cost (e.g. Stardust)
+
+    @cached_property
+    def uses_stars(self) -> bool:
+        return self.star_x or (self.star_cost is not None and self.star_cost > 0.0)
 
     @cached_property
     def once_per_fight(self) -> bool:
@@ -776,7 +781,8 @@ def card_profile(
     if any(m.get("when") not in RUN_ONLY_WHEN for m in fact.get("mechanics") or ()):
         gaps.append(f"card_effect_unsupported:{card_id}:mechanics")
     raw_stars = fact.get("star_cost")
-    if raw_stars == "X":
+    star_x = raw_stars == "X"
+    if star_x:
         gaps.append(f"card_effect_unsupported:{card_id}:star_cost:X")
         star_cost = None
     elif isinstance(raw_stars, dict):
@@ -818,6 +824,7 @@ def card_profile(
         star_cost=star_cost,
         cost_rule=cost_rule,
         upgraded_profile=upgraded_profile,
+        star_x=star_x,
     ), tuple(dict.fromkeys(gaps))  # a card may repeat one unsupported effect
 
 

@@ -929,8 +929,8 @@ class ConfidenceAndNearTieTests(unittest.TestCase):
         self.assertEqual(self.confidence({}), "low")
 
     def test_near_tie_note_on_both_top_rows(self):
-        # Skip 0.3 ahead of CRESCENT_SPEAR (with the act's pick margin).
-        result = self.recommend("regent-f7-alignment")
+        # Skip 0.1 ahead of CHILL (with the act's pick margin).
+        result = self.recommend("defect-8080-f13-gunk-up")
         rows = {row.candidate_id: row for row in result.candidates}
         best = result.recommended_candidate_id
         runner = next(r.candidate_id for r in result.candidates if r.rank == 2)
@@ -941,7 +941,7 @@ class ConfidenceAndNearTieTests(unittest.TestCase):
             note = rows[cid].factors[0]
             self.assertEqual((note["code"], note["delta"]), ("deck_fitness:near_tie", 0.0))
             self.assertIn(f"{gap:.1f} 分", note["message"])
-            self.assertNotIn("CRESCENT_SPEAR", note["message"])       # card names, not ids
+            self.assertNotIn("CHILL", note["message"])                # card names, not ids
         card_row = runner if best == "skip" else best             # the note on the card names skip
         self.assertIn("跳过", rows[card_row].factors[0]["message"])
         for row in result.candidates:
@@ -2779,3 +2779,226 @@ class Wave2GenericPrimitivesTests(unittest.TestCase):
         shots = [self.profile("FOOLISH_SHOT")[0]] * 2
         self.assertAlmostEqual(self.fight(strikes + [locked])["cycle"], 0.0, places=9)
         self.assertGreater(self.fight(strikes[:5] + shots + [locked])["cycle"], 0.0)
+
+
+class Wave1ASettlementConservationTests(unittest.TestCase):
+    """Conservation and reachability invariants for Sly, play limits, orbs, stars and Star-X."""
+
+    @classmethod
+    def setUpClass(cls):
+        DeckFitnessPolicyTests.setUpClass()
+        cls.repository = DeckFitnessPolicyTests.repository
+
+    @classmethod
+    def tearDownClass(cls):
+        DeckFitnessPolicyTests.tearDownClass()
+
+    def profile(self, card_id, upgrades=0):
+        from advisor.deck_mechanics import card_profile
+
+        return card_profile(self.repository, card_id, upgrades)
+
+    def relic(self, relic_id):
+        from advisor.deck_mechanics import relic_profile
+
+        return relic_profile(self.repository, relic_id)
+
+    def run_engine(self, cards, relics=(), *, turns=6.0, slots=3.0):
+        from advisor.deck_fitness import PARAMETERS_KEY
+        from advisor.deck_mechanics import ORB_TYPES, Situation, _Engine
+
+        params = self.repository.mechanic_constant(PARAMETERS_KEY)
+        orbs = {orb: self.repository.find_assembly_fact("orbs", orb) for orb in ORB_TYPES.values()}
+        sit = Situation(turns, 0.0, 10.0, {"MONSTER": 1.0}, 1.0, 0, orb_slots=slots, orbs=orbs)
+        engine = _Engine(cards, relics, sit, params)
+        caps, gaps = engine.run()
+        return engine, caps, gaps
+
+    def test_sly_conserves_draw_rate_once_per_fight_and_frees_energy(self):
+        ff = self.profile("FLICK_FLACK")[0]
+        surv = self.profile("SURVIVOR")[0]
+        abr = self.profile("ABRASIVE")[0]
+        defend = self.profile("DEFEND_SILENT")[0]
+
+        # Flick Flack + Survivor: never doubles above 1.0 play/turn (7.0 frontload).
+        eng_ff, caps_ff, _ = self.run_engine([ff, surv])
+        self.assertAlmostEqual(caps_ff["frontload"], 7.0, places=6)
+        self.assertLessEqual(eng_ff.last_plays[id(ff)], eng_ff.rates[id(ff)] + 1e-9)
+
+        # Abrasive (once_per_fight=True) + Survivor: at most 1 play in 6 turns.
+        self.assertTrue(abr.once_per_fight)
+        eng_abr, caps_abr, _ = self.run_engine([abr, surv], turns=6.0)
+        self.assertLessEqual(eng_abr.last_plays[id(abr)] * 6.0, 1.0 + 1e-9)
+        self.assertAlmostEqual(eng_abr.last_plays[id(abr)], 1.0 / 6.0, places=6)
+        self.assertAlmostEqual(caps_abr["defense"], 8.0 + (1.0 / 6.0) * 2.5, places=6)
+
+        # Sly free plays release ordinary energy for other paid cards.
+        abr_no_sly = replace(abr, sly=False)
+        _, caps_sly_free, _ = self.run_engine([abr, surv, defend, defend, defend])
+        _, caps_paid_only, _ = self.run_engine([abr_no_sly, surv, defend, defend, defend])
+        self.assertGreater(caps_sly_free["defense"], caps_paid_only["defense"])
+
+    def test_sly_chosen_vs_random_duplicates_and_replay_modifiers(self):
+        ff = self.profile("FLICK_FLACK")[0]
+        surv = self.profile("SURVIVOR")[0]
+        untouch = self.profile("UNTOUCHABLE")[0]
+        echo = self.profile("ECHO_FORM")[0]
+        burst = self.profile("BURST")[0]
+        prepared = self.profile("PREPARED")[0]
+        ricochet = self.profile("RICOCHET")[0]
+        strikes = [self.profile("STRIKE_SILENT")[0]] * 4
+        defends = [self.profile("DEFEND_SILENT")[0]] * 4
+
+        # Chosen discard triggers Sly strictly more than random discard, which beats no discard.
+        rand_prep = replace(
+            prepared,
+            effects=tuple(
+                {**eff, "choice": "random"} if eff.get("kind") == "discard" else eff
+                for eff in prepared.effects
+            ),
+        )
+        no_disc_prep = replace(
+            prepared,
+            effects=tuple(eff for eff in prepared.effects if eff.get("kind") != "discard"),
+        )
+        eng_none, caps_none, _ = self.run_engine(strikes + defends + [ricochet, no_disc_prep])
+        eng_rand, caps_rand, _ = self.run_engine(strikes + defends + [ricochet, rand_prep])
+        eng_chosen, caps_chosen, _ = self.run_engine(strikes + defends + [ricochet, prepared])
+        self.assertLess(caps_none["frontload"], caps_rand["frontload"])
+        self.assertLess(caps_rand["frontload"], caps_chosen["frontload"])
+        for eng in (eng_none, eng_rand, eng_chosen):
+            self.assertLessEqual(eng.last_plays[id(ricochet)], eng.rates[id(ricochet)] + 1e-9)
+
+        # Duplicate Sly copies: shared vs separate profiles match identically and respect draw cap.
+        eng_shared, caps_shared, _ = self.run_engine([ff, ff, surv])
+        ff_a, ff_b = self.profile("FLICK_FLACK")[0], self.profile("FLICK_FLACK")[0]
+        _, caps_sep, _ = self.run_engine([ff_a, ff_b, surv])
+        for axis in caps_shared:
+            self.assertAlmostEqual(caps_shared[axis], caps_sep[axis], places=6, msg=axis)
+        self.assertAlmostEqual(caps_shared["frontload"], 14.0, places=6)
+        self.assertLessEqual(eng_shared.last_plays[id(ff)], eng_shared.rates[id(ff)] + 1e-9)
+
+        # Replay modifiers (Echo Form / Burst) still stack cleanly on top of Sly base plays.
+        _, base_ff, _ = self.run_engine([ff, surv])
+        _, echo_ff, _ = self.run_engine([ff, surv, echo])
+        self.assertGreater(echo_ff["frontload"], base_ff["frontload"])
+        _, base_unt, _ = self.run_engine([untouch, surv])
+        _, burst_unt, _ = self.run_engine([untouch, surv, burst])
+        self.assertGreater(burst_unt["defense"], base_unt["defense"])
+
+    def test_velvet_choker_counts_duplicate_copies_equally_whether_shared_or_separate(self):
+        choker = self.relic("VELVET_CHOKER")[0]
+        fos = self.profile("FLASH_OF_STEEL")[0]
+        _, shared_caps, _ = self.run_engine([fos] * 8, [choker])
+        _, separate_caps, _ = self.run_engine([self.profile("FLASH_OF_STEEL")[0] for _ in range(8)], [choker])
+        self.assertAlmostEqual(shared_caps["frontload"], 30.0, places=6)
+        self.assertAlmostEqual(separate_caps["frontload"], 30.0, places=6)
+
+        # Played-count event conditions (cards_played_this_turn_at_most / hand_empty) also match.
+        from advisor.deck_mechanics import RelicProfile
+
+        cond_relic = RelicProfile(
+            relic_id="SYNTH_PLAY_COND",
+            category="trigger",
+            mechanics=({
+                "when": "turn_end",
+                "condition": {"cards_played_this_turn_at_most": 3},
+                "effect": {"kind": "block", "amount": 10},
+            },),
+        )
+        _, cond_shared, _ = self.run_engine([fos] * 6, [cond_relic])
+        _, cond_sep, _ = self.run_engine([self.profile("FLASH_OF_STEEL")[0] for _ in range(6)], [cond_relic])
+        self.assertAlmostEqual(cond_shared["defense"], cond_sep["defense"], places=6)
+
+    def test_orb_evoke_conservation_separates_consumption_from_trigger_multiplier(self):
+        core = self.relic("CRACKED_CORE")[0]
+        dualcast = self.profile("DUALCAST")[0]
+        multicast = self.profile("MULTI_CAST", 0)[0]
+        multicast_plus = self.profile("MULTI_CAST", 1)[0]
+        coolheaded = self.profile("COOLHEADED")[0]
+        zap = self.profile("ZAP")[0]
+
+        # 3 orb slots + Cracked Core only: 1/2/3 Dualcasts all evoke <= 2 total times in 6 turns.
+        frontloads = []
+        for copies in (1, 2, 3):
+            eng, caps, _ = self.run_engine([dualcast] * copies, [core], turns=6.0, slots=3.0)
+            total_evokes = sum(eng.orb_evokes.values()) * 6.0
+            self.assertLessEqual(total_evokes, 2.0 + 1e-9)
+            self.assertAlmostEqual(total_evokes, 2.0, places=6)
+            # Consumed orb stops ticking passive damage: exact 2 * 8 / 6 = 8/3 dmg/turn.
+            self.assertAlmostEqual(caps["frontload"], 16.0 / 6.0, places=6)
+            frontloads.append(caps["frontload"])
+        self.assertAlmostEqual(frontloads[0], frontloads[1], places=6)
+        self.assertAlmostEqual(frontloads[1], frontloads[2], places=6)
+
+        # Multi-Cast consumes 1 orb and triggers X (or X+1 upgraded) times on that orb.
+        eng_mc, caps_mc, _ = self.run_engine([multicast], [core], turns=6.0, slots=3.0)
+        self.assertAlmostEqual(sum(eng_mc.orb_evokes.values()) * 6.0, 3.0, places=6)
+        self.assertAlmostEqual(caps_mc["frontload"], 24.0 / 6.0, places=6)
+        eng_mcp, caps_mcp, _ = self.run_engine([multicast_plus], [core], turns=6.0, slots=3.0)
+        self.assertAlmostEqual(sum(eng_mcp.orb_evokes.values()) * 6.0, 4.0, places=6)
+        self.assertAlmostEqual(caps_mcp["frontload"], 32.0 / 6.0, places=6)
+
+        # Frost + Dualcast: 2nd Dualcast cannot invent extra Frost orbs beyond Coolheaded's supply.
+        eng_f1, caps_f1, _ = self.run_engine([coolheaded, dualcast], (), turns=6.0, slots=3.0)
+        eng_f2, caps_f2, _ = self.run_engine([coolheaded, dualcast, dualcast], (), turns=6.0, slots=3.0)
+        self.assertAlmostEqual(sum(eng_f1.orb_evokes.values()) * 6.0, 12.0, places=6)
+        self.assertAlmostEqual(sum(eng_f2.orb_evokes.values()) * 6.0, 12.0, places=6)
+        self.assertAlmostEqual(caps_f1["defense"], caps_f2["defense"], places=6)
+
+        # Overflow evokes still work accurately when channeling fills all 3 slots without Dualcast.
+        eng_ov, caps_ov, _ = self.run_engine([zap] * 3, (), turns=6.0, slots=3.0)
+        self.assertAlmostEqual(sum(eng_ov.orb_evokes.values()) * 6.0, 15.0, places=6)
+        self.assertGreater(caps_ov["frontload"], 25.0)
+
+    def test_star_reachability_blocks_unplayable_star_cards_before_energy_allocation(self):
+        dr = self.relic("DIVINE_RIGHT")[0]
+        seven = self.profile("SEVEN_STARS")[0]
+        defend = self.profile("DEFEND_REGENT")[0]
+        dying = self.profile("DYING_STAR")[0]
+        falling = self.profile("FALLING_STAR")[0]
+        gamble = self.profile("ROYAL_GAMBLE")[0]
+
+        # Seven Stars (7 stars) + Divine Right (3 stars only): unreachable -> 0 damage, 0 plays.
+        eng_ss, caps_ss, _ = self.run_engine([seven], [dr], turns=6.0)
+        self.assertEqual(caps_ss["frontload"], 0.0)
+        self.assertEqual(eng_ss.last_plays[id(seven)], 0.0)
+
+        # 3x Defend + unreachable Seven Stars: keeps full 15.0 defense (no energy stolen).
+        _, caps_def, _ = self.run_engine([defend] * 3, [dr], turns=6.0)
+        _, caps_def_ss, _ = self.run_engine([defend] * 3 + [seven], [dr], turns=6.0)
+        _, caps_def_ss_norelic, _ = self.run_engine([defend] * 3 + [seven], (), turns=6.0)
+        self.assertAlmostEqual(caps_def["defense"], 15.0, places=6)
+        self.assertAlmostEqual(caps_def_ss["defense"], 15.0, places=6)
+        self.assertAlmostEqual(caps_def_ss_norelic["defense"], 15.0, places=6)
+        self.assertEqual(caps_def_ss["frontload"], 0.0)
+
+        # Unreachable Seven Stars also steals zero stars from reachable Falling Star.
+        _, caps_fs, _ = self.run_engine([falling, defend], [dr], turns=6.0)
+        _, caps_fs_ss, _ = self.run_engine([falling, seven], [dr], turns=6.0)
+        self.assertAlmostEqual(caps_fs["frontload"], caps_fs_ss["frontload"], places=6)
+
+        # Reachable star-constrained Dying Star (1E, 3S) only reserves 1/6 energy/turn, not 1.0.
+        eng_dy, caps_dy, _ = self.run_engine([defend] * 3 + [dying], [dr], turns=6.0)
+        self.assertAlmostEqual(eng_dy.last_plays[id(dying)] * 6.0, 1.0, places=6)
+        self.assertGreater(caps_dy["defense"], 14.0)
+
+        # Royal Gamble (5S -> +9S) cannot self-bootstrap from Divine Right (3S).
+        eng_rg, _, _ = self.run_engine([gamble], [dr], turns=6.0)
+        self.assertEqual(eng_rg.last_plays[id(gamble)], 0.0)
+
+    def test_star_x_card_profile_marks_star_usage_and_keeps_honest_gaps(self):
+        stardust, gaps = self.profile("STARDUST", 0)
+        self.assertIsNotNone(stardust)
+        self.assertIsNone(stardust.star_cost)
+        self.assertTrue(stardust.star_x)
+        self.assertTrue(stardust.uses_stars)
+        self.assertIn("card_effect_unsupported:STARDUST:star_cost:X", gaps)
+
+        # Crescent Spear counts Star-X cards as star-cost cards (matching IL HasStarCostX).
+        spear = self.profile("CRESCENT_SPEAR")[0]
+        dr = self.relic("DIVINE_RIGHT")[0]
+        defend = self.profile("DEFEND_REGENT")[0]
+        _, with_stardust, _ = self.run_engine([spear, stardust], [dr])
+        _, with_defend, _ = self.run_engine([spear, defend], [dr])
+        self.assertGreater(with_stardust["frontload"], with_defend["frontload"])

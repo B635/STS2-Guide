@@ -666,7 +666,9 @@ class EventPolicyReleaseDbTests(unittest.TestCase):
 
         low_tea = self.policy.recommend(tea_req(30))
         high_tea = self.policy.recommend(tea_req(79))
-        self.assertGreater(low_tea.candidates[0].score, 55.0)
+        # After fixing duplicate-copy play counting for Cloak Clasp, low-HP (30/80)
+        # RoundTeaParty stays clearly net positive (~54.64 > 50.0).
+        self.assertGreater(low_tea.candidates[0].score, 54.0)
         self.assertLess(high_tea.candidates[0].score, 50.0)
 
     def test_unmodeled_event_relics_degrade_honestly_instead_of_flat_bonus(self):

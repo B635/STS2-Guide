@@ -1513,5 +1513,122 @@ class RouteDecisionTests(unittest.TestCase):
         self.assertNotIn("Godot.Timer", overlay)
 
 
+class RouteResourceReachabilityTests(unittest.TestCase):
+    """Unreachable star/arrow cards contribute 0 combat/AoE power in route scoring."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tempdir = tempfile.TemporaryDirectory()
+        db_path = Path(cls.tempdir.name) / "release.db"
+        from storage.release_database import build_release_database
+
+        build_release_database(
+            db_path,
+            ROOT / "data" / "knowledge.json",
+            ROOT / "data" / "community_scores.json",
+        )
+        cls.repository = RelationalRepository(str(db_path))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tempdir.cleanup()
+
+    @staticmethod
+    def _balanced_route_request(deck, *, relics=(), character="REGENT"):
+        nodes = [
+            {"node_id": "0:0", "row": 0, "col": 1, "kind": "MONSTER", "edges": ["1:0", "1:2"]},
+            {"node_id": "1:0", "row": 1, "col": 0, "kind": "EVENT", "edges": ["2:0"]},
+            {"node_id": "2:0", "row": 2, "col": 0, "kind": "EVENT", "edges": ["3:1"]},
+            {"node_id": "1:2", "row": 1, "col": 2, "kind": "ELITE", "edges": ["2:2"]},
+            {"node_id": "2:2", "row": 2, "col": 2, "kind": "SHOP", "edges": ["3:1"]},
+            {"node_id": "3:1", "row": 3, "col": 1, "kind": "BOSS", "edges": []},
+        ]
+        context = {
+            "origin_node_id": "0:0",
+            "nodes": nodes,
+            "available_next_node_ids": ["1:0", "1:2"],
+            "boss_node_ids": ["3:1"],
+            "boss_encounter_ids": ["QUEEN_BOSS"],
+            "node_count": len(nodes),
+        }
+        world = WorldState.create(
+            run_id="route-reachability-run",
+            sequence=1,
+            state={
+                "character": character,
+                "act": 1,
+                "floor": 3,
+                "hp": 55,
+                "max_hp": 75,
+                "gold": 400,
+                "ascension": 0,
+                "deck": deck,
+                "relics": list(relics),
+                "potions": [],
+            },
+            map_context=context,
+        )
+        return DecisionRequest.create(
+            decision_id="route:reachability",
+            decision_type=ROUTE_CHOICE,
+            world=world,
+            candidates=[
+                DecisionCandidate.create("1:0", nodes[1], label="1:0"),
+                DecisionCandidate.create("1:2", nodes[3], label="1:2"),
+            ],
+        )
+
+    def test_unreachable_seven_stars_gives_zero_combat_bonus_and_does_not_flip_route(self):
+        policy = RoutePolicy(self.repository)
+        base_deck = [
+            {"card": "STRIKE_REGENT", "count": 4, "upgrades": 0},
+            {"card": "DEFEND_REGENT", "count": 4, "upgrades": 0},
+        ]
+        with_seven_stars = base_deck + [{"card": "SEVEN_STARS", "count": 1, "upgrades": 0}]
+
+        for relics in ((), ("DIVINE_RIGHT",)):
+            req_base = self._balanced_route_request(base_deck, relics=relics)
+            req_ss = self._balanced_route_request(with_seven_stars, relics=relics)
+            cap_base = policy._capabilities(req_base)
+            cap_ss = policy._capabilities(req_ss)
+            self.assertEqual(cap_ss.immediate_power, cap_base.immediate_power, relics)
+            self.assertEqual(cap_ss.aoe, cap_base.aoe, relics)
+            rec_base = policy.recommend(req_base)
+            rec_ss = policy.recommend(req_ss)
+            self.assertEqual(rec_base.recommended_candidate_id, "1:0")
+            self.assertEqual(rec_ss.recommended_candidate_id, "1:0")
+
+        # When real star supply reaches 7+ stars, Seven Stars is credited normally.
+        reachable_deck = with_seven_stars + [{"card": "VENERATE", "count": 2, "upgrades": 0}]
+        cap_reach = policy._capabilities(
+            self._balanced_route_request(reachable_deck, relics=("DIVINE_RIGHT",))
+        )
+        self.assertGreater(cap_reach.immediate_power, cap_base.immediate_power)
+        self.assertGreater(cap_reach.aoe, 0.0)
+
+    def test_arrow_cards_require_arrow_slots_in_route_capabilities(self):
+        policy = RoutePolicy(self.repository)
+        base_deck = [
+            {"card": "STRIKE_IRONCLAD", "count": 4, "upgrades": 0},
+            {"card": "DEFEND_IRONCLAD", "count": 4, "upgrades": 0},
+        ]
+        with_arrow = base_deck + [{"card": "HEAVY_SHOT", "count": 1, "upgrades": 0}]
+
+        cap_base = policy._capabilities(self._balanced_route_request(base_deck, character="IRONCLAD"))
+        cap_no_slots = policy._capabilities(self._balanced_route_request(with_arrow, character="IRONCLAD"))
+        self.assertEqual(cap_no_slots.immediate_power, cap_base.immediate_power)
+
+        cap_fool = policy._capabilities(self._balanced_route_request(with_arrow, character="FOOL"))
+        self.assertGreater(cap_fool.immediate_power, cap_base.immediate_power)
+
+        cap_quiver = policy._capabilities(
+            self._balanced_route_request(
+                with_arrow + [{"card": "QUIVER", "count": 1, "upgrades": 0}],
+                character="IRONCLAD",
+            )
+        )
+        self.assertGreater(cap_quiver.immediate_power, cap_base.immediate_power)
+
+
 if __name__ == "__main__":
     unittest.main()

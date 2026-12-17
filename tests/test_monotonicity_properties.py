@@ -138,3 +138,29 @@ class DirectionTests(unittest.TestCase):
         self.assertEqual(damage, sorted(damage))
         self.assertGreater(damage[-1], damage[0])
 
+    def test_unreachable_star_card_contributes_zero_and_steals_no_energy(self):
+        from advisor.deck_mechanics import relic_profile
+
+        seven = card_profile(self.repo, "SEVEN_STARS", 0)[0]
+        defend = card_profile(self.repo, "DEFEND_REGENT", 0)[0]
+        dr = relic_profile(self.repo, "DIVINE_RIGHT")[0]
+        sit = Situation(6, 0, 10, {"MONSTER": 1.0}, 1, 0)
+        params = self.repo.mechanic_constant(PARAMETERS_KEY)
+        caps_base = deck_capabilities([defend] * 3, [dr], sit, params)[0]
+        caps_with = deck_capabilities([defend] * 3 + [seven], [dr], sit, params)[0]
+        self.assertEqual(caps_with["frontload"], 0.0)
+        self.assertAlmostEqual(caps_with["defense"], caps_base["defense"], places=6)
+
+    def test_extra_dualcast_without_orb_generation_does_not_inflate_damage(self):
+        from advisor.deck_mechanics import ORB_TYPES, relic_profile
+
+        core = relic_profile(self.repo, "CRACKED_CORE")[0]
+        dc = card_profile(self.repo, "DUALCAST", 0)[0]
+        orbs = {orb: self.repo.find_assembly_fact("orbs", orb) for orb in ORB_TYPES.values()}
+        sit = Situation(6, 0, 10, {"MONSTER": 1.0}, 1, 0, orb_slots=3.0, orbs=orbs)
+        params = self.repo.mechanic_constant(PARAMETERS_KEY)
+        d1 = deck_capabilities([dc], [core], sit, params)[0]["frontload"]
+        d3 = deck_capabilities([dc] * 3, [core], sit, params)[0]["frontload"]
+        self.assertLessEqual(d3, d1 + 1e-9)
+        self.assertLessEqual(d1, 16.0 / 6.0 + 1e-9)
+
