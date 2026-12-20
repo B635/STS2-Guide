@@ -91,6 +91,8 @@ class CardProfile:
     # Status, Curse or Quest card) or is a generated card.
     upgraded_profile: Optional["CardProfile"] = None
     star_x: bool = False            # variable X star cost (e.g. Stardust)
+    held_hp_loss: float = 0.0       # unplayable card still in hand at turn end
+    draw_energy_loss: float = 0.0   # only when this card itself was drawn
 
     @cached_property
     def uses_stars(self) -> bool:
@@ -98,8 +100,10 @@ class CardProfile:
 
     @cached_property
     def once_per_fight(self) -> bool:
-        # Played Power cards and self-exhausting cards leave the fight.
-        return self.exhausts_self or self.card_type == "Power"
+        # An unplayable Ethereal drain can fire only once per copy.
+        return self.exhausts_self or self.card_type == "Power" or (
+            self.ethereal and self.draw_energy_loss > 0.0
+        )
 
     @cached_property
     def uses_damage(self) -> bool:
@@ -640,6 +644,41 @@ def _choice_branch(effect: Mapping, upgraded: bool) -> Mapping:
     return branch
 
 
+def _hand_replacement(effects: list) -> bool:
+    """Recognize the complete hand -> draw, shuffle, draw sequence only."""
+
+    if len(effects) != 3:
+        return False
+    move, shuffle, draw = effects
+    return (
+        move == {"kind": "move_card", "from": "hand", "to": "draw",
+                 "count": None, "count_scale": {"per": "hand_size"}}
+        and shuffle.get("kind") == "shuffle" and not set(shuffle) - {"kind", "amount_text"}
+        and draw.get("kind") == "draw" and not set(draw) - {"kind", "amount", "upgrade"}
+        and draw.get("amount") is not None and not effect_unsupported(draw)
+    )
+
+
+def _unplayable_penalty(mechanic: Mapping, upgraded: bool) -> Optional[tuple[float, float]]:
+    """Fixed HP and energy losses for one exposure to the card."""
+
+    if set(mechanic) - {"when", "effect", "condition", "filter", "limit"} or mechanic.get("limit") is not None:
+        return None
+    effect = mechanic.get("effect") or {}
+    if set(effect) - {"kind", "amount", "upgrade", "unblockable"} or effect_unsupported(effect):
+        return None
+    amount = _amount(effect, upgraded)
+    if (mechanic.get("when") == "turn_end" and not mechanic.get("filter")
+            and mechanic.get("condition") == {"this_card_in_pile": "Hand"}
+            and effect.get("kind") == "hp_loss" and amount > 0):
+        return amount, 0.0
+    if (mechanic.get("when") == "card_drawn" and not mechanic.get("condition")
+            and mechanic.get("filter") == {"self": True}
+            and effect.get("kind") == "energy" and amount < 0):
+        return 0.0, -amount
+    return None
+
+
 def card_profile(
     repository: RelationalRepository,
     card_id: str,
@@ -665,13 +704,24 @@ def card_profile(
     # What the review registered as impossible to know is disclosed with the
     # card, for itself and for every power it applies.
     gaps.extend(_unknowable(fact, f"cards:{card_id}"))
-    for effect in fact.get("effects") or ():
+    raw_effects = fact.get("effects") or []
+    if _hand_replacement(raw_effects):
+        effects.append({"kind": "redraw", "amount": _amount(raw_effects[2], upgraded)})
+        raw_effects = []
+    for effect in raw_effects:
         if isinstance(effect, Mapping) and effect.get("kind") == "apply_power" and effect.get("power"):
             power_id = class_to_entity_id(str(effect["power"]))
             gaps.extend(_unknowable(repository.find_assembly_fact("powers", power_id), f"powers:{power_id}"))
-    for effect in fact.get("effects") or ():
+    for effect in raw_effects:
         if isinstance(effect, Mapping):
             effect = _choice_branch(effect, upgraded)
+            override = effect.get("condition_upgrade")
+            if (isinstance(override, Mapping) and override
+                    and override.keys() == (effect.get("condition") or {}).keys()):
+                effect = dict(effect)
+                del effect["condition_upgrade"]
+                if upgraded:
+                    effect["condition"] = override
         weakened = _enemy_strength_down(repository, effect, upgraded) if isinstance(effect, Mapping) else None
         if weakened is not None:
             effects.append(weakened)
@@ -727,6 +777,12 @@ def card_profile(
         if reason:
             gaps.append(f"card_effect_unsupported:{card_id}:{reason}")
             continue
+        if "drawn_card_type" in (effect.get("condition") or {}) and not (
+            effects and effects[-1]["kind"] == "draw" and effects[-1]["amount"] > 0
+            and not effects[-1].get("condition")
+        ):
+            gaps.append(f"card_effect_unsupported:{card_id}:condition:drawn_card_type")
+            continue
         if effect.get("amount_from") == "damage_dealt" and not any(
             e.get("kind") == "damage" for e in effects
         ):
@@ -778,8 +834,6 @@ def card_profile(
     cost_rule = _cost_rule(fact.get("cost_modifier")) if fact.get("cost_modifier") else None
     if fact.get("cost_modifier") and cost_rule is None:
         gaps.append(f"card_effect_unsupported:{card_id}:cost_modifier")
-    if any(m.get("when") not in RUN_ONLY_WHEN for m in fact.get("mechanics") or ()):
-        gaps.append(f"card_effect_unsupported:{card_id}:mechanics")
     raw_stars = fact.get("star_cost")
     star_x = raw_stars == "X"
     if star_x:
@@ -799,6 +853,16 @@ def card_profile(
         keywords |= set(changes.get("add") or ())
     for keyword in sorted(keywords - MODELED_KEYWORDS):
         gaps.append(f"card_keyword_unmodeled:{card_id}:{keyword}")
+    hp_loss = energy_loss = 0.0
+    for mechanic in fact.get("mechanics") or ():
+        if mechanic.get("when") in RUN_ONLY_WHEN:
+            continue
+        penalty = _unplayable_penalty(mechanic, upgraded) if cost is None and "Unplayable" in keywords else None
+        if penalty is None:
+            gaps.append(f"card_effect_unsupported:{card_id}:mechanics")
+        else:
+            hp_loss += penalty[0]
+            energy_loss += penalty[1]
     upgraded_profile = None
     if not upgraded and _depth == 0 and str(fact.get("card_type") or "") not in NOT_UPGRADABLE_TYPES:
         # Used when an in-fight upgrade picks this card. What only the
@@ -825,6 +889,8 @@ def card_profile(
         cost_rule=cost_rule,
         upgraded_profile=upgraded_profile,
         star_x=star_x,
+        held_hp_loss=hp_loss,
+        draw_energy_loss=energy_loss,
     ), tuple(dict.fromkeys(gaps))  # a card may repeat one unsupported effect
 
 

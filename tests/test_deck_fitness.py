@@ -2558,6 +2558,128 @@ class Wave2GenericPrimitivesTests(unittest.TestCase):
     def without(card_obj, kind):
         return replace(card_obj, effects=tuple(e for e in card_obj.effects if e["kind"] != kind))
 
+    def test_generated_status_penalties_follow_exposure_without_playing(self):
+        strikes = [self.profile("STRIKE_DEFECT")[0]] * 4
+        for source_id, dimension in (("OVERCLOCK", "defense"), ("TURBO", "energy")):
+            source, gaps = self.profile(source_id)
+            self.assertEqual(gaps, ())
+            generated, = source.generates
+            self.assertIsNone(generated.profile.cost)
+            for destination in ("discard", "draw", "hand"):
+                with self.subTest(source=source_id, destination=destination):
+                    made = replace(generated, destination=destination)
+                    inert = replace(made, profile=self.profile("WOUND")[0])
+
+                    def value(g):
+                        return self.fight(strikes + [replace(source, generates=(g,))])[dimension]
+
+                    # Direct placement in hand is not a draw event.
+                    if dimension == "energy" and destination == "hand":
+                        self.assertEqual(value(made), value(inert))
+                    else:
+                        self.assertLess(value(made), value(inert))
+            self.assertLess(self.fight(strikes + [source])[dimension],
+                            self.fight(strikes + [replace(source, generates=())])[dimension])
+
+    def test_unplayable_penalties_scale_with_draws_and_keep_dynamic_gaps(self):
+        burn, void = (self.profile(cid)[0] for cid in ("BURN", "VOID"))
+        strike = self.profile("STRIKE_DEFECT")[0]
+        self.assertEqual(self.fight([burn])["defense"], -2.0)
+        self.assertEqual(self.fight([burn] + [strike] * 9)["defense"], -1.0)
+        self.assertAlmostEqual(self.fight([void, strike])["energy"], 3.0 - 1.0 / 6.0)
+        self.assertTrue(self.profile("REGRET")[1])  # hand-size scaling
+        self.assertTrue(self.profile("TOXIC")[1])   # playable, may leave hand
+
+    def test_drawn_type_uses_deck_share_and_block_upgrade(self):
+        attack = self.profile("STRIKE_SILENT")[0]
+        skill = replace(attack, card_type="Skill")
+        for upgrade, block in ((0, 3.0), (1, 5.0)):
+            plan, gaps = self.profile("ESCAPE_PLAN", upgrade)
+            self.assertEqual(gaps, ())
+            self.assertAlmostEqual(self.fight([plan] + [attack] * 3)["defense"], block / 4)
+            self.assertAlmostEqual(self.fight([plan] + [skill] * 3)["defense"], block)
+            self.assertEqual(self.fight([plan, skill], [self.relic("FIDDLE")[0]])["defense"], 0.0)
+
+    def test_early_play_draw_uses_actual_plays_and_upgraded_threshold(self):
+        blank = self.profile("WOUND")[0]
+        free = replace(self.profile("STRIKE_DEFECT")[0], cost=0.0)
+        draws = []
+        for upgrade in (0, 1):
+            early, gaps = self.profile("FTL", upgrade)
+            self.assertEqual(gaps, ())
+            slow = self.fight([early] + [blank] * 9)["cycle"]
+            fast = self.fight([early] + [free] * 9)["cycle"]
+            pure = replace(early, effects=({"kind": "draw", "amount": 1},))
+            self.assertAlmostEqual(slow, self.fight([pure] + [blank] * 9)["cycle"])
+            self.assertGreater(slow, fast)
+            draws.append(fast)
+        self.assertGreater(draws[1], draws[0])
+
+    def test_hand_replacement_has_less_cycle_than_pure_draw(self):
+        filler = [self.profile("STRIKE_DEFECT")[0]] * 10
+        cycles = []
+        for upgrade, amount in ((0, 4), (1, 6)):
+            recycle, gaps = self.profile("REBOOT", upgrade)
+            self.assertEqual(gaps, ())
+            pure = replace(recycle, effects=({"kind": "draw", "amount": amount},))
+            cycle = self.fight(filler + [recycle])["cycle"]
+            self.assertGreater(cycle, 0.0)
+            self.assertLess(cycle, self.fight(filler + [pure])["cycle"])
+            # The explicit shuffle fires once per fight in addition to normal cycling.
+            abacus = self.relic("THE_ABACUS")[0]
+            defense = self.fight(filler + [recycle], [abacus])["defense"]
+            self.assertAlmostEqual(defense, 6 * ((5 + cycle) / 11 + 1 / 6))
+            cycles.append(cycle)
+        self.assertGreater(cycles[1], cycles[0])
+
+    def test_star_triggers_count_gain_events_and_paid_series_independently(self):
+        power, gaps = self.profile("BLACK_HOLE")
+        self.assertEqual(gaps, ())
+        seven = self.profile("SEVEN_STARS")[0]
+        gain = self.profile("GLOW", 1)[0]  # two stars in one gain
+        spend = self.profile("FALLING_STAR")[0]  # costs two stars, single target
+
+        def damage(*cards):
+            return self.fight([power, *cards], extra_enemies=1.0)["aoe"]
+
+        self.assertEqual(damage(), 0.0)
+        self.assertEqual(damage(seven), 0.0)
+        self.assertEqual(damage(gain), 3.0)
+        self.assertEqual(damage(gain, spend), 6.0)
+        self.assertEqual(damage(self.profile("GLOW")[0], spend), 4.5)
+        self.assertEqual(damage(gain, replace(spend, cost=9)), 3.0)
+
+    def test_star_power_order_free_plays_and_replays(self):
+        trigger = self.profile("BLACK_HOLE")[0]
+        generator = self.profile("GENESIS")[0]
+        spend = self.profile("FALLING_STAR")[0]
+        for pair in ([trigger, generator], [generator, trigger]):
+            self.assertAlmostEqual(self.fight(pair, extra_enemies=1.0)["aoe"], 3.0)
+        free = self.profile("VOID_FORM")[0]
+        replay = self.profile("ONE_TWO_PUNCH")[0]
+        waived = self.fight([trigger, free, spend], extra_enemies=1.0)
+        self.assertGreater(waived["frontload"], 0.0)
+        self.assertEqual(waived["aoe"], 0.0)
+        repeated = self.fight([trigger, generator, spend, replay], extra_enemies=1.0)
+        self.assertGreater(repeated["frontload"], self.fight([trigger, generator, spend])["frontload"])
+        self.assertEqual(repeated["aoe"], 6.0)
+
+    def test_star_quantity_triggers_and_run_counter_use_paid_units(self):
+        child, gaps = self.profile("CHILD_OF_THE_STARS")
+        self.assertEqual(gaps, ())
+        dust, gaps = self.relic("GALACTIC_DUST")
+        self.assertEqual(gaps, ())
+        gain = self.profile("GLOW", 1)[0]
+        spend = replace(self.profile("FALLING_STAR")[0], effects=())
+        self.assertEqual(self.fight([child, spend], [dust])["defense"], 0.0)
+        self.assertEqual(self.fight([child, gain, spend])["defense"], 4.0)
+        self.assertEqual(self.fight([child, gain, spend], [dust])["defense"], 6.0)
+        mini, gaps = self.relic("MINI_REGENT")
+        self.assertEqual(gaps, ())
+        attack = self.profile("FALLING_STAR")[0]
+        self.assertEqual(self.fight([attack], [mini])["scaling"], 0.0)
+        self.assertGreater(self.fight([gain, attack], [mini])["scaling"], 0.0)
+
     def test_retain_hand_needs_unused_cards_and_real_block(self):
         plans, gaps = self.profile("WELL_LAID_PLANS")
         self.assertFalse(gaps)

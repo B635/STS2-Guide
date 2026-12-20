@@ -129,8 +129,13 @@ class _Totals:
     block: float = 0.0
     unpowered_block: float = 0.0
     draw: float = 0.0
+    replaced: float = 0.0   # cards shuffled back: reduce net draw, keep draw events
+    shuffles: float = 0.0
     energy: float = 0.0
     stars: float = 0.0
+    star_gains: float = 0.0
+    star_payments: float = 0.0
+    stars_spent: float = 0.0
     heal: float = 0.0
     hp_loss: float = 0.0
     strength_flat: float = 0.0
@@ -265,6 +270,10 @@ class _Engine:
         self.entries = [(key, card, float(count)) for key, (card, count) in grouped.items()]
         self.copies = [(card, count) for _, card, count in self.entries]
         self.draw_rates = [(key, card.once_per_fight) for key, card, _ in self.entries]
+        self.penalties = [(key, c, n) for key, c, n in self.entries if c.held_hp_loss or c.draw_energy_loss]
+        self.placed_in_hand = {
+            id(g.profile) for _, g in self.sources if g.destination == "hand"
+        } | {key for key, (_, dest) in self.mechanic_made.items() if dest == "hand"}
         self.innate = [card for card in self.known if card.innate]
         self.returning = list({
             id(card): card for card in self.known if card.returns and not card.once_per_fight
@@ -299,6 +308,8 @@ class _Engine:
         self.status_clear_plays = 0.0   # plays per turn of the cards above
         self.pass_size = float(self.size)   # deck plus piled copies (this pass)
         self.pass_drawn = 0.0               # cards drawn per turn (this pass)
+        self.played = 0.0
+        self.no_draw = False
         self.situation = situation
         self.params = params
         # (mechanic, weight, owner): relics have owner None; powers carry their
@@ -373,6 +384,8 @@ class _Engine:
             elif name == "free_star_cost":
                 self.free_stars += w * m["uses"]
         self.events = [(m, w, owner) for m, w, owner in weighted if "modifier" not in m]
+        # A gain from another power/relic must be visible regardless of deck order.
+        self.events.sort(key=lambda entry: entry[0]["when"] == "stars_gained")
 
     def _activate(self, plays: Mapping[int, float], drawn: float) -> None:
         """Weight each played card's powers by their expected active share."""
@@ -650,7 +663,7 @@ class _Engine:
             totals = _Totals()
             hand = float(params["hand_size"]) + self._modifier_total("hand_draw")
             base_energy = float(params["base_energy"]) + self._modifier_total("max_energy")
-            no_draw = any(m["modifier"] == "no_draw_during_turn" and w >= 1.0 for m, w in self.modifiers)
+            self.no_draw = any(m["modifier"] == "no_draw_during_turn" and w >= 1.0 for m, w in self.modifiers)
             play_limit = min(
                 (float(m["max"]) for m, w in self.modifiers
                  if m["modifier"] == "cards_per_turn_limit" and w >= 1.0),
@@ -676,12 +689,10 @@ class _Engine:
             if previous.status_exhausts > 0:
                 piled -= self._status_removed(previous, previous_plays, elapsed)
             size = self.size + piled
-            drawn = max(1.0, min(size, hand + (0.0 if no_draw else extra_draw)))
+            drawn = max(1.0, min(size, hand + (0.0 if self.no_draw else extra_draw)))
             per_turn = min(1.0, drawn / size)
             self.per_turn = per_turn
             self.pass_size, self.pass_drawn = size, drawn
-            supply = max(0.0, base_energy + extra_energy)
-            self.supply = supply
             once_rate = min(per_turn, 1.0 / turns)
             rates = {key: once_rate if once else per_turn for key, once in self.draw_rates}
             for card in self.innate:
@@ -730,6 +741,16 @@ class _Engine:
                 else:
                     held = created * elapsed * per_turn
                     rates[id(g.profile)] += min(created, held) if g.profile.once_per_fight else held
+            # Passive costs use exposure, not plays (these cards cannot play).
+            # Apply drain before allocating energy, once per pass.
+            for key, card, count in self.penalties:
+                exposure = count * rates[key]
+                totals.hp_loss += exposure * card.held_hp_loss
+                if card.draw_energy_loss and exposure and key not in self.placed_in_hand:
+                    extra_energy -= exposure * card.draw_energy_loss
+                    max_turn_loss += max(count, math.ceil(exposure)) * card.draw_energy_loss
+            supply = max(0.0, base_energy + extra_energy)
+            self.supply = supply
             # Cards above base_energy need both positive mean extra_energy and a
             # reachable single-turn peak (cost <= base_energy + max_turn_extra);
             # negative net energy (deficit > 0) also reduces playability of cards
@@ -948,6 +969,13 @@ class _Engine:
                 )
                 if post_star_demand > 0.0:
                     post_star_playable = min(1.0, free_star_share + star_supply / post_star_demand)
+                    # Only actual payments count. Free plays and later replays
+                    # spend nothing. Some triggers count units, others series.
+                    paid_share = max(0.0, post_star_playable - free_star_share)
+                    totals.stars_spent = post_star_demand * paid_share
+                    totals.star_payments = paid_share * sum(
+                        count * plays[key] for key, _, count, _ in self.star_cards if key in reachable_star_keys
+                    )
                     for key in reachable_star_keys:
                         plays[key] *= post_star_playable
             # Replays (Burst, Echo Form...): extra plays that cost nothing,
@@ -967,7 +995,10 @@ class _Engine:
             if play_limit is not None and played > play_limit:
                 scale = play_limit / played
                 plays = {k: v * scale for k, v in plays.items()}
+                totals.star_payments *= scale
+                totals.stars_spent *= scale
                 played = play_limit
+            self.played = played
             totals.ethereal_exhausts = sum(
                 n * max(0.0, rates[id(c)] - plays[id(c)]) for c, n in self.copies if c.ethereal
             )
@@ -1032,10 +1063,6 @@ class _Engine:
                             if times > 0:
                                 totals.block += float(effect.get("amount") or 0.0) * times
                                 totals.block_events += times
-                            continue
-                        if kind == "gain_stars":
-                            if times > 0:
-                                totals.stars += float(effect.get("amount") or 0.0) * times
                             continue
                     resolved, chance = self._resolve(effect, card, rate) if dynamic else (effect, 1.0)
                     if resolved.get("amount_from") == "damage_dealt":
@@ -1401,7 +1428,7 @@ class _Engine:
                 n * last.get(id(c), 0.0) for c, n in self.copies if c.ethereal
             ) * elapsed,
             "stars_gained_this_turn": previous.stars,
-            "cards_drawn_this_turn_outside_hand_draw": max(0.0, previous.draw),
+            "cards_drawn_this_turn_outside_hand_draw": max(0.0, previous.draw + previous.replaced),
             "target_doom": doom,
             "target_doom_div_10": float(int(doom // 10)),
             # The deck's Status cards plus those made so far (by enemies, the
@@ -1459,7 +1486,15 @@ class _Engine:
     def _condition_chance(self, condition: Mapping, card: Optional[CardProfile] = None) -> float:
         chance = 1.0
         for key, value in condition.items():
-            if key == "draw_pile_empty":
+            if key == "drawn_card_type":
+                if self.no_draw or self.pass_size <= 1:
+                    return 0.0
+                chance *= sum(c.card_type == value for c in self.known) / self.size
+            elif key == "cards_played_this_turn_at_most":
+                # Uniform position among this turn's plays. Slot one has
+                # zero prior completed plays, so the threshold is inclusive.
+                chance *= min(1.0, (value + 1) / max(1.0, self.played))
+            elif key == "draw_pile_empty":
                 # Landing exactly on the last draw is rare. Extra draws
                 # provide more stopping points, capped for imperfect control.
                 extra = max(0.0, self.pass_drawn - float(self.params["hand_size"]))
@@ -1695,6 +1730,17 @@ class _Engine:
             pass  # the same HP <= Doom check Doom itself makes, one turn early
         elif kind == "gain_stars":
             totals.stars += amount * times
+            if amount > 0.0:
+                totals.star_gains += times
+        elif kind == "redraw":
+            # At a random play, half the other cards remain in hand. They
+            # return to the draw pile, so only the difference adds capacity.
+            totals.shuffles += times
+            if self.no_draw:
+                return
+            replaced = max(0.0, self.pass_drawn - 1.0) / 2.0
+            totals.replaced += replaced * times
+            totals.draw += (amount - replaced) * times
         elif kind == "channel_orb":
             orb = ORB_TYPES[effect["orb"]]
             totals.channels[orb] = totals.channels.get(orb, 0.0) + amount * times
@@ -1871,6 +1917,12 @@ class _Engine:
     ) -> float:
         situation = self.situation
         when = mechanic["when"]
+        if when == "stars_gained":
+            return totals.star_gains
+        if when == "stars_spent":
+            if mechanic["effect"].get("per") == "star spent" or mechanic.get("every"):
+                return totals.stars_spent
+            return totals.star_payments
         if when == "card_played":
             flt = mechanic.get("filter") or {}
             rate = sum(
@@ -1897,7 +1949,7 @@ class _Engine:
         if when == "card_drawn":
             # Every drawn card is the owner's; the filter keeps the deck share.
             matching = sum(1 for c in self.known if self._matches(c, mechanic.get("filter"), x_value))
-            return drawn * matching / self.size
+            return (drawn + totals.replaced) * matching / self.size
         if when == "card_discarded":
             return totals.discards
         if when == "card_generated":
@@ -1931,7 +1983,7 @@ class _Engine:
                 total += totals.enemy_temp_debuff_applied + self.prev_event_enemy_temp_debuff_applied
             return total
         if when == "shuffle":
-            return drawn / self.size
+            return drawn / self.size + totals.shuffles
         if when == "orb_evoked":
             orb = (mechanic.get("filter") or {}).get("orb")
             return self.orb_evokes.get(ORB_TYPES[orb], 0.0) if orb else sum(self.orb_evokes.values())

@@ -75,7 +75,7 @@ EFFECT_CONDITIONS = frozenset({
     "card_exhausted_this_turn", "target_alive", "osty_alive",
     "target_impaled", "target_impaled_at_play_start", "has_arrow", "shot_succeeded",
     "melody_played_this_turn", "any_melody_held", "melodies_this_turn_at_least",
-    "target_intends_attack", "draw_pile_empty",
+    "target_intends_attack", "draw_pile_empty", "drawn_card_type", "cards_played_this_turn_at_most",
 })
 NUMERIC_EFFECT_KEYS = ("amount", "upgrade", "hits", "count", "amount_per_stack", "hits_upgrade", "aim_multiplier", "aim_multiplier_upgrade", "times")
 # Effects that act on a set of cards and may restrict it with ``filter``
@@ -110,7 +110,7 @@ SUPPORTED_WHEN = frozenset({
     "card_discarded", "shuffle", "damage_received", "enemy_died", "block_gained",
     "card_drawn", "damage_dealt", "orb_evoked",
     "arrow_shot", "arrow_impaled", "arrow_dislodged",
-    "card_generated", "power_applied",
+    "card_generated", "power_applied", "stars_gained", "stars_spent",
 })
 SUPPORTED_CONDITIONS = frozenset({
     "no_block", "per_card_in_hand", "hand_empty", "block_at_least",
@@ -276,6 +276,10 @@ def effect_unsupported(effect: object) -> Optional[str]:
         for key, value in condition.items():
             if key not in EFFECT_CONDITIONS:
                 return f"condition:{key}"
+            if key == "drawn_card_type" and (not isinstance(value, str) or not value):
+                return f"condition:{key}"
+            if key == "cards_played_this_turn_at_most" and (type(value) is not int or value < 0):
+                return f"condition:{key}"
             if key == "target_has_power" and value not in {"Vulnerable", "Weak"}:
                 return f"condition:{key}:{value}"
             if key in {"melody_played_this_turn", "any_melody_held"}:
@@ -392,6 +396,7 @@ def effect_text_only(effect: Mapping) -> Optional[str]:
         if text_key == "amount_text" and (
             effect.get("multiply_if")
             or effect.get("amount_from") == "damage_dealt"
+            or ("drawn_card_type" in (effect.get("condition") or {}) and effect.get("amount") is not None)
             or (effect.get("per_x") and effect.get("times") == "X")
         ):
             continue
@@ -542,11 +547,16 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
     if mechanic.get("limit") not in LIMITS:
         return f"limit:{mechanic.get('limit')}"
     for key, value in (mechanic.get("condition") or {}).items():
+        if key == "once_per_card_play_series" and when == "stars_spent" and value is True:
+            continue
         if key not in SUPPORTED_CONDITIONS:
             return f"condition:{key}"
         if key in {"all_melodies_completion", "exclude_complete_at_application"} and value is not True:
             return f"condition:{key}"
     effect = mechanic.get("effect")
+    if when == "stars_spent" and isinstance(effect, Mapping) and effect.get("per") == "star spent":
+        # The event rate already counts paid units for this effect.
+        effect = {k: v for k, v in effect.items() if k != "per"}
     if isinstance(effect, Mapping) and effect.get("kind") in {"exhaust_other", "discard"} and effect.get("filter"):
         # Mechanic effects are not resolved per event (``_apply_events``): a
         # filtered pick from hand would count as always finding a card.
