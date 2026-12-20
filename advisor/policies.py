@@ -256,6 +256,11 @@ CARD_REWARD_POLICY_FACTORIES = {
 }
 
 
+_CARD_REWARD_POLICY_ALIASES = {
+    "card_reward:deck_fitness_3": DECK_FITNESS_POLICY_VERSION,
+}
+
+
 def create_card_reward_policy(
     version: str,
     repository: RelationalRepository,
@@ -265,7 +270,8 @@ def create_card_reward_policy(
 ):
     """Instantiate a registered card-reward policy by version identifier."""
 
-    factory = CARD_REWARD_POLICY_FACTORIES.get(version)
+    resolved_version = _CARD_REWARD_POLICY_ALIASES.get(version, version)
+    factory = CARD_REWARD_POLICY_FACTORIES.get(resolved_version)
     if factory is None:
         supported = ", ".join(sorted(CARD_REWARD_POLICY_FACTORIES))
         raise ValueError(f"Unknown card-reward policy version {version!r}; expected one of: {supported}")

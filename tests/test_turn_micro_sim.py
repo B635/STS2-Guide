@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from advisor.deck_fitness import (
+    DECK_FITNESS_POLICY_VERSION,
     DECK_FITNESS_V4_POLICY_VERSION,
     PARAMETERS_KEY,
     DeckFitnessPolicy,
@@ -135,7 +136,7 @@ class TurnMicroSimUnitTests(unittest.TestCase):
         self.assertLess(res["whirlwind"].mean_turns, res["skip"].mean_turns)
 
     def test_deck_fitness_v4_policy_registration_factors_and_latency(self):
-        v3 = create_card_reward_policy("card_reward:deck_fitness_3", self.repo)
+        v3 = create_card_reward_policy(DECK_FITNESS_POLICY_VERSION, self.repo)
         v4 = create_card_reward_policy(DECK_FITNESS_V4_POLICY_VERSION, self.repo)
         self.assertIsInstance(v3, DeckFitnessPolicy)
         self.assertIsInstance(v4, DeckFitnessV4Policy)

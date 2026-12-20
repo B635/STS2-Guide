@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.4.0-alpha.0"
+  #define AppVersion "0.5.0-alpha.0"
 #endif
 #ifndef ExpectedGameVersion
   #define ExpectedGameVersion "0.115.0"
