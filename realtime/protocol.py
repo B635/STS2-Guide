@@ -604,15 +604,12 @@ class DecisionCandidateEnvelope(BaseModel):
                 and value != []
             )
         }
+        card_fields = {
+            "upgrades", "enchantment", "enchantment_amount",
+            "affliction", "affliction_amount",
+        }
         allowed: dict[CandidateKind, set[str]] = {
-            CandidateKind.CARD: {
-                "card",
-                "upgrades",
-                "enchantment",
-                "enchantment_amount",
-                "affliction",
-                "affliction_amount",
-            },
+            CandidateKind.CARD: {"card", *card_fields},
             CandidateKind.SKIP: set(),
             CandidateKind.ROUTE_NODE: {"node_id"},
             CandidateKind.MERCHANT_OFFER: {
@@ -620,7 +617,7 @@ class DecisionCandidateEnvelope(BaseModel):
                 "offer_kind",
                 "is_stocked",
                 "replacement_supported",
-                "upgrades",
+                *card_fields,
                 "effects",
                 "deck_edit_targets",
             },
@@ -688,8 +685,10 @@ class DecisionCandidateEnvelope(BaseModel):
                         "event deck targets require one matching exact choose upgrade/remove"
                     )
         if self.kind == CandidateKind.MERCHANT_OFFER:
-            if self.payload.upgrades is not None and self.payload.offer_kind != "card":
-                raise ValueError("merchant upgrades require a card offer")
+            if self.payload.offer_kind != "card" and meaningful & card_fields:
+                raise ValueError(
+                    f"merchant fields {sorted(meaningful & card_fields)} require a card offer"
+                )
             gold_costs = [
                 cost for cost in self.costs
                 if cost.kind == DecisionCostKind.GOLD

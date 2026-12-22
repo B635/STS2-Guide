@@ -10,6 +10,7 @@ AdviceReasonTests.Run();
 BackendLivenessTests.Run();
 GenericAdviceRowsTests.Run();
 InPlaceBadgeLayoutTests.Run();
+MerchantEntryIdentityTests.Run();
 ScoreTextTests.Run();
 AssemblyLoadContext.Default.Resolving += (context, name) =>
 {

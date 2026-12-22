@@ -11,6 +11,7 @@
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/RestSiteEffects.cs" Link="RestSiteEffects.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/StableIds.cs" Link="StableIds.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ProtocolModels.cs" Link="ProtocolModels.cs" />
+    <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/MerchantEntryIdentity.cs" Link="MerchantEntryIdentity.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/DeckEditTargetReader.cs" Link="DeckEditTargetReader.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/VerifiedEventEffectReader.cs" Link="VerifiedEventEffectReader.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/AdviceAvailability.cs" Link="AdviceAvailability.cs" />

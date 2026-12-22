@@ -91,6 +91,10 @@
         "offer_kind": "card",
         "is_stocked": true,
         "upgrades": 1,
+        "enchantment": "NIMBLE",
+        "enchantment_amount": 2,
+        "affliction": null,
+        "affliction_amount": null,
         "effects": [{
           "kind": "add_card",
           "amount": null,

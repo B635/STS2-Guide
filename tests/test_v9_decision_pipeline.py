@@ -14,6 +14,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from advisor.golden_set import load_golden_set
 from realtime.checkpoint import ActiveRunCheckpointStore
 from realtime.processor import (
     RealtimeEventProcessor,
@@ -22,6 +23,7 @@ from realtime.processor import (
 from realtime.protocol import GameStateEvent
 from realtime.session import TransientSessionStore
 from storage.relational import RelationalRepository
+from storage.release_database import build_release_database
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -352,6 +354,44 @@ class V9DecisionPipelineTests(unittest.TestCase):
             300.0,
             f"v9 decision suite P95 was {p95:.1f} ms",
         )
+
+    def test_merchant_card_modifiers_reach_policy_and_recompute_in_place(self):
+        database = Path(self.tempdir.name) / "merchant.db"
+        build_release_database(database, ROOT / "data/knowledge.json", ROOT / "data/community_scores.json")
+        processor = RealtimeEventProcessor(RelationalRepository(str(database)))
+        view = next(s for s in load_golden_set() if s["id"] == "ironclad-f15-pommel-havoc-unrelenting")["scoring_view"]
+        _, _, (plain, leave), _ = self._cases()[0]
+        plain["payload"]["upgrades"] = 0
+        offers = [plain]
+        for index, fields in enumerate((
+            {"enchantment": "NIMBLE", "enchantment_amount": 8},
+            {"affliction": "ENTANGLED", "affliction_amount": 2},
+        ), start=1):
+            offer = copy.deepcopy(plain)
+            slot = f"merchant:card:{index}"
+            offer["candidate_id"] = f"{slot}:{offer['entity_id']}"
+            offer["payload"].update(slot_id=slot, **fields)
+            offers.append(offer)
+
+        payload = self._event("merchant", [*offers, leave]).model_dump(mode="json")
+        payload.update(state=view["state"], map_context=view["map_context"], candidates=[*offers, leave])
+        event = GameStateEvent.model_validate(payload)
+        request = processor._build_generic_decision_request(event, processor.build_world(event), "merchant_choice")
+        self.assertEqual(request.candidates[1].payload["enchantment_amount"], 8)
+        self.assertEqual(request.candidates[2].payload["affliction_amount"], 2)
+        result = processor.process(event)
+        self.assertEqual(result["advice_disposition"]["action"], "publish")
+        self.assertEqual(result["recommendation"]["decision_type"], "merchant_choice")
+        legacy, enchanted, afflicted, _ = result["recommendation"]["candidates"]
+        self.assertGreater(enchanted["score"], legacy["score"])
+        self.assertIsNotNone(afflicted["score"])
+        self.assertIn("card_instance_modifier_unmodeled:SHRUG_IT_OFF", afflicted["data_gaps"])
+
+        payload.update(event_id="pipeline:merchant:2", sequence=2, state_revision=2)
+        offers[1]["payload"]["enchantment_amount"] = 2
+        updated = processor.process(GameStateEvent.model_validate(payload))
+        self.assertEqual(updated["decision_phase"], "updated")
+        self.assertLess(updated["recommendation"]["candidates"][1]["score"], enchanted["score"])
 
     def test_merchant_purchase_recomputes_same_decision_as_updated(self):
         event_type, _, candidates, _ = self._cases()[0]

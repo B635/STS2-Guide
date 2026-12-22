@@ -94,7 +94,7 @@ def shop_request(row: dict, rarity: dict) -> DecisionRequest:
         if price is not None:
             modifiers = {
                 key: entry[key]
-                for key in ("enchantment", "enchantment_amount", "affliction")
+                for key in ("enchantment", "enchantment_amount", "affliction", "affliction_amount")
                 if entry.get(key) is not None
             }
             offer(f"card:{i}:{entry['card']}", "card", entry["card"], price, upgrades=entry["upgrades"], **modifiers)

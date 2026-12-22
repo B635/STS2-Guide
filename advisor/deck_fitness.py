@@ -901,9 +901,7 @@ class DeckFitnessPolicy:
         card_id: str,
         upgrades: int,
         *,
-        enchantment: Optional[str] = None,
-        enchantment_amount: Optional[float] = None,
-        affliction: Optional[str] = None,
+        modifiers: Mapping,
         added_relics: Optional[Sequence[RelicProfile]] = None,
     ) -> tuple[Optional[CardProfile], tuple[str, ...]]:
         """Resolve one card instance (deck card or added candidate).
@@ -929,13 +927,16 @@ class DeckFitnessPolicy:
                         profile = adjusted
                 else:
                     profile = adjusted
-        if affliction:
+        # Affliction amounts are retained in the snapshot, but no affliction
+        # has a modeled per-stack effect. Disclose the gap without guessing one.
+        if modifiers.get("affliction"):
             gaps.append(f"card_instance_modifier_unmodeled:{normalized_id}")
+        enchantment = modifiers.get("enchantment")
         if enchantment and profile is not None:
             profile, enchant_gaps = enchant(
                 profile,
                 self.repository.find_assembly_fact("enchantments", str(enchantment).upper()),
-                float(enchantment_amount or 1.0),
+                float(modifiers.get("enchantment_amount") or 1.0),
             )
             gaps.extend(enchant_gaps)
         return profile, tuple(dict.fromkeys(gaps))
@@ -1117,9 +1118,7 @@ class DeckFitnessPolicy:
             profile, profile_gaps = self._card_instance(
                 card_id,
                 int(entry.get("upgrades") or 0),
-                enchantment=entry.get("enchantment"),
-                enchantment_amount=entry.get("enchantment_amount"),
-                affliction=entry.get("affliction"),
+                modifiers=entry,
             )
             gaps.extend(profile_gaps)
             if profile is None:
@@ -1252,9 +1251,7 @@ class DeckFitnessPolicy:
             profile, profile_gaps = self._card_instance(
                 card_id,
                 int(candidate.payload.get("upgrades") or 0),
-                enchantment=candidate.payload.get("enchantment"),
-                enchantment_amount=candidate.payload.get("enchantment_amount"),
-                affliction=candidate.payload.get("affliction"),
+                modifiers=candidate.payload,
                 added_relics=relics if candidate.eligible else None,
             )
             if profile is None or not candidate.eligible:

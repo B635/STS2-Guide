@@ -239,7 +239,7 @@ internal static class RunStateReader
         return ReadCardOption(model, string.IsNullOrWhiteSpace(title) ? null : title);
     }
 
-    private static DecisionOption ReadCardOption(CardModel model, string? title)
+    internal static DecisionOption ReadCardOption(CardModel model, string? title)
         => new()
         {
             Title = title,

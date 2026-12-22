@@ -248,26 +248,19 @@ internal static class MerchantObserver
                 : "sold_out";
         string offerKind;
         string? entityId;
-        int? upgrades = null;
+        DecisionOption? card = null;
         string label;
         ChoiceEffect effect;
 
         switch (entry)
         {
             case MerchantCardEntry cardEntry
-                when cardEntry.CreationResult?.Card is not null:
+                when cardEntry.CreationResult?.Card is { } cardModel:
             {
-                var model = cardEntry.CreationResult.Card;
-                upgrades = model.CurrentUpgradeLevel;
+                card = RunStateReader.ReadDecisionOption(cardModel);
                 offerKind = "card";
-                entityId = StableIds.FromType(
-                    model.GetType(),
-                    "Model",
-                    "Card"
-                );
-                label = string.IsNullOrWhiteSpace(model.Title)
-                    ? entityId
-                    : model.Title;
+                entityId = card.Card;
+                label = card.Title ?? entityId;
                 effect = EntityEffect(
                     "add_card",
                     "cards",
@@ -343,14 +336,9 @@ internal static class MerchantObserver
 
         var cost = Math.Max(0, entry.Cost);
         var slotId = $"merchant:{offerKind}:{index}";
-        identity = new MerchantEntryIdentity(
-            offerKind,
-            entityId,
-            upgrades,
-            cost,
-            stocked,
-            eligible
-        );
+        identity = card is null
+            ? new MerchantEntryIdentity(offerKind, entityId, cost, stocked, eligible)
+            : new MerchantEntryIdentity(card, cost, stocked, eligible);
         candidate = new DecisionCandidateEnvelope
         {
             CandidateId = entityId is null
@@ -370,16 +358,12 @@ internal static class MerchantObserver
                     ResourceId = null,
                 },
             ],
-            Payload = new CandidatePayload
-            {
-                SlotId = slotId,
-                OfferKind = offerKind,
-                IsStocked = stocked,
-                Upgrades = upgrades,
-                Effects = [effect],
-                DeckEditTargets = offerKind == "card_removal"
-                    ? DeckEditTargetReader.Read(inventory.Player, "remove") : null,
-            },
+            Payload = identity.ToPayload(
+                slotId,
+                effect,
+                offerKind == "card_removal"
+                    ? DeckEditTargetReader.Read(inventory.Player, "remove") : null
+            ),
         };
         return true;
     }
@@ -398,9 +382,7 @@ internal static class MerchantObserver
                 case MerchantCardEntry cardEntry
                     when cardEntry.CreationResult?.Card is { } card:
                     identity = new MerchantEntryIdentity(
-                        "card",
-                        StableIds.FromType(card.GetType(), "Model", "Card"),
-                        card.CurrentUpgradeLevel,
+                        RunStateReader.ReadCardOption(card, null),
                         cost,
                         stocked,
                         eligible
@@ -411,7 +393,6 @@ internal static class MerchantObserver
                     identity = new MerchantEntryIdentity(
                         "relic",
                         StableIds.FromType(relic.GetType(), "Model", "Relic"),
-                        null,
                         cost,
                         stocked,
                         eligible
@@ -422,7 +403,6 @@ internal static class MerchantObserver
                     identity = new MerchantEntryIdentity(
                         "potion",
                         StableIds.FromType(potion.GetType(), "Model", "Potion"),
-                        null,
                         cost,
                         stocked,
                         eligible
@@ -431,7 +411,6 @@ internal static class MerchantObserver
                 case MerchantCardRemovalEntry:
                     identity = new MerchantEntryIdentity(
                         "card_removal",
-                        null,
                         null,
                         cost,
                         stocked,
@@ -449,15 +428,6 @@ internal static class MerchantObserver
             return false;
         }
     }
-
-    private readonly record struct MerchantEntryIdentity(
-        string OfferKind,
-        string? EntityId,
-        int? Upgrades,
-        int Cost,
-        bool IsStocked,
-        bool Eligible
-    );
 
     private sealed record MerchantSlotBinding(
         MerchantEntry Entry,

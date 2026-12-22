@@ -444,6 +444,19 @@ class MerchantPolicyTests(unittest.TestCase):
         for row in event.candidates:
             self.assertNotIn("merchant:below_pick_margin", [f["code"] for f in row.factors])
 
+    def test_legacy_card_offer_matches_explicit_null_modifiers(self):
+        def score(**modifiers):
+            return self.recommend([
+                _candidate("buy", "card", entity_id="SHRUG_IT_OFF", price=0, **modifiers),
+                _candidate("leave", "leave"),
+            ])
+
+        legacy = score()
+        self.assertIsNotNone(self.row(legacy, "buy").score)
+        self.assertEqual(legacy, score(
+            enchantment=None, enchantment_amount=None, affliction=None, affliction_amount=None,
+        ))
+
     def test_shop_card_offer_applies_enchantment_and_history_requests_preserves_modifiers(self):
         import json
         from advisor.history_requests import rarities, shop_request
@@ -493,7 +506,8 @@ class MerchantPolicyTests(unittest.TestCase):
             "offers": {
                 "cards": [
                     {"card": "GO_FOR_THE_EYES", "upgrades": 0, "enchantment": "SHARP", "enchantment_amount": 8},
-                    {"card": "BALL_LIGHTNING", "upgrades": 0, "enchantment": None, "enchantment_amount": None, "affliction": "ENTANGLED"},
+                    {"card": "BALL_LIGHTNING", "upgrades": 0, "enchantment": None, "enchantment_amount": None,
+                     "affliction": "ENTANGLED", "affliction_amount": 0},
                     {"card": "LEAP", "upgrades": 0},
                 ],
                 "relics": [],
@@ -505,8 +519,10 @@ class MerchantPolicyTests(unittest.TestCase):
         self.assertEqual(by_id["card:0:GO_FOR_THE_EYES"].payload.get("enchantment"), "SHARP")
         self.assertEqual(by_id["card:0:GO_FOR_THE_EYES"].payload.get("enchantment_amount"), 8)
         self.assertEqual(by_id["card:1:BALL_LIGHTNING"].payload.get("affliction"), "ENTANGLED")
+        self.assertEqual(by_id["card:1:BALL_LIGHTNING"].payload["affliction_amount"], 0)
         self.assertNotIn("enchantment", by_id["card:2:LEAP"].payload)
         self.assertNotIn("affliction", by_id["card:2:LEAP"].payload)
+        self.assertNotIn("affliction_amount", by_id["card:2:LEAP"].payload)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ from advisor.decision_core import (
     WorldState,
 )
 from advisor.event_policy import EVENT_OPTION, EventPolicy
-from advisor.golden_set import card_reward_request
+from advisor.golden_set import card_reward_request, load_golden_set
 from advisor.merchant import MERCHANT_CHOICE, MerchantPolicy
 from advisor.route import RoutePolicy
 from review import html_report
@@ -130,6 +130,7 @@ def _merchant_offer(
     entity_id: str | None = None,
     upgrades: int = 0,
     price: int | None = None,
+    **modifiers,
 ) -> DecisionCandidate:
     if offer_kind == "leave":
         return DecisionCandidate.create(
@@ -145,6 +146,7 @@ def _merchant_offer(
         payload["entity_id"] = entity_id
     if offer_kind == "card":
         payload["upgrades"] = upgrades
+        payload.update(modifiers)
     return DecisionCandidate.create(candidate_id, payload, label=candidate_id)
 
 
@@ -348,6 +350,72 @@ class CrossDecisionInvariantTests(unittest.TestCase):
         self.assertGreaterEqual(skip_worlds_checked, 15)
         self.assertGreaterEqual(rejected_candidates_checked, 60)
         self.assertEqual(shop_buys_for_rejected, [])
+
+    def _paired_card_scores(self, card_id, variants, *, relics=()):
+        view = copy.deepcopy(next(
+            s["scoring_view"] for s in load_golden_set() if s["id"] == "ironclad-f15-pommel-havoc-unrelenting"
+        ))
+        view["state"].update(
+            gold=0, relics=list(relics),
+            deck=[_deck_entry("STRIKE_IRONCLAD", 5), _deck_entry("DEFEND_IRONCLAD", 4), _deck_entry("BASH")],
+            relic_states=[{"relic": r, "display_amount": None, "stack_count": 1, "status": "NORMAL"} for r in relics],
+        )
+        view["candidates"] = [
+            dict(view["candidates"][0], candidate_id=key, entity_id=card_id, label=card_id,
+                 payload={"card": card_id, "upgrades": 0, **fields})
+            for key, fields in variants.items()
+        ] + [view["candidates"][-1]]
+        request = card_reward_request(view)
+        reward = _SHARED["fitness"].recommend(request)
+        shop = _SHARED["merchant"].recommend(DecisionRequest.create(
+            decision_id=request.decision_id, decision_type=MERCHANT_CHOICE, world=request.world,
+            candidates=[
+                _merchant_offer(key, "card", entity_id=card_id, price=0, **fields)
+                for key, fields in variants.items()
+            ] + [_merchant_offer("leave", "leave")],
+        ))
+        return reward, shop
+
+    def test_free_enchanted_offers_match_reward_delta_after_pickup_upgrade(self):
+        for card, egg, enchantment in (
+            ("POMMEL_STRIKE", "MOLTEN_EGG", "SHARP"),
+            ("SHRUG_IT_OFF", "TOXIC_EGG", "NIMBLE"),
+        ):
+            with self.subTest(card=card):
+                enchanted = {"enchantment": enchantment, "enchantment_amount": 8}
+                reward, shop = self._paired_card_scores(card, {
+                    "plain": {}, "enchanted": enchanted, "upgraded": dict(enchanted, upgrades=1),
+                }, relics=[egg])
+                plain, modified, upgraded, skip = reward.candidates
+                buy, buy_modified, buy_upgraded, leave = shop.candidates
+                self.assertGreater(modified.score, plain.score)
+                self.assertGreater(buy_modified.score, buy.score)
+                self.assertEqual(modified.score, upgraded.score)
+                self.assertEqual(buy_modified.score, buy_upgraded.score)
+                # Reward scores round to tenths and include a separate skip margin.
+                margin = sum(f["delta"] for f in skip.factors if f["code"] == "deck_fitness:pick_margin")
+                self.assertAlmostEqual(buy_modified.score - leave.score, modified.score - skip.score + margin, delta=0.1)
+                self.assertAlmostEqual(buy_modified.score - buy.score, modified.score - plain.score, delta=0.1)
+
+    def test_unsupported_shop_modifiers_match_reward_gaps_without_blocking(self):
+        _, plain = self._paired_card_scores("TWIN_STRIKE", {"plain": {}})
+        self.assertEqual(plain.confidence, "medium")
+        for fields, gap in (
+            ({"enchantment": "UNKNOWN"}, "enchantment_fact_missing:TWIN_STRIKE"),
+            ({"enchantment": "VIGOROUS", "enchantment_amount": 4}, "enchantment_unsupported:TWIN_STRIKE:damage"),
+            ({"affliction": "ENTANGLED", "affliction_amount": 2}, "card_instance_modifier_unmodeled:TWIN_STRIKE"),
+        ):
+            with self.subTest(fields=fields):
+                reward, shop = self._paired_card_scores("TWIN_STRIKE", {"modified": fields})
+                self.assertEqual(shop.candidates[0].score, plain.candidates[0].score)
+                for result in (reward, shop):
+                    candidate, baseline = result.candidates
+                    self.assertIsNotNone(candidate.score)
+                    self.assertIsNotNone(result.recommended_candidate_id)
+                    self.assertIn(gap, candidate.data_gaps)
+                    self.assertNotIn(gap, baseline.data_gaps)
+                    self.assertIn("unmodeled_mechanic", [f["code"] for f in candidate.factors])
+                    self.assertEqual(result.confidence, "low")
 
     # ------------------------------------------------------------------
     # 2. Smith vs Event-Upgrade vs Deck-Edit equivalence across 6 characters

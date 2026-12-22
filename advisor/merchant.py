@@ -20,7 +20,7 @@ No community prior is used.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import List, Sequence
+from typing import List, Mapping, Sequence
 
 from advisor.choice_effects import AssessmentDraft, actual_gold_cost, factor, finalize_recommendation
 from advisor.deck_edit_value import DeckRemovalValuer, verified_targets
@@ -167,13 +167,7 @@ class MerchantPolicy:
                 continue
             extra_factor = None
             if offer == "card":
-                value, note, gaps, extra_factor = scoring.card(
-                    _entity(draft),
-                    candidate.payload.get("upgrades"),
-                    enchantment=candidate.payload.get("enchantment"),
-                    enchantment_amount=candidate.payload.get("enchantment_amount"),
-                    affliction=candidate.payload.get("affliction"),
-                )
+                value, note, gaps, extra_factor = scoring.card(_entity(draft), candidate.payload)
             elif offer == "relic":
                 value, note, gaps = scoring.relic(relic_values.get(_entity(draft)), draft, exchange, campfire)
             else:
@@ -251,23 +245,14 @@ class _Scoring:
         self.base, engine_gaps = policy.score_with_lookahead(request, context, context.deck)
         self.shared_gaps = (*context.gaps, *engine_gaps)
 
-    def card(
-        self,
-        card_id: str,
-        upgrades,
-        *,
-        enchantment=None,
-        enchantment_amount=None,
-        affliction=None,
-    ) -> tuple:
+    def card(self, card_id: str, payload: Mapping) -> tuple:
+        upgrades = payload.get("upgrades")
         if type(upgrades) is not int or not 0 <= upgrades <= 9:
             return None, "", ("merchant:card_upgrades_unknown",), None
         profile, profile_gaps = self.policy._card_instance(
             card_id.upper(),
             upgrades,
-            enchantment=enchantment,
-            enchantment_amount=enchantment_amount,
-            affliction=affliction,
+            modifiers=payload,
             added_relics=self.context.relics,
         )
         if profile is None:

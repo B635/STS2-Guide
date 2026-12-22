@@ -108,7 +108,12 @@
 
 ### 4.3 Wave B 实施记录（商店附魔协同协议扩展）
 
-待填写。
+2026-12-22 工作区改动已通过指定 Python 测试，C# 编译、行为测试与真机验证待执行。
+
+- v9 商店卡牌与选牌共用可选、可空的 `enchantment`、`enchantment_amount`、`affliction`、`affliction_amount`，名称与数值不强制配对。非卡牌商品的以上字段和 `upgrades` 仅允许缺省或 null。已同步商店示例、Schema 与 Python 校验，保留 `deck_edit` 的升级字段。回放覆盖 v1–v7 现有夹具、由 v7 补齐偏好的 v8 样例及 v9 示例。
+- 用 PEReader 只读检查本机 v0.115.0 `sts2.dll` 元数据（SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`），确认以下公开 getter。以 `MegaCrit.Sts2.Core` 为根命名空间，`Entities.Merchant.MerchantCardEntry.CreationResult` 返回 `Entities.Cards.CardCreationResult`，其 `Card` 返回 `Models.CardModel`。复用 `RunStateReader.cs:236–272` 的 `Title`（仅用于显示）、`CurrentUpgradeLevel`、`Enchantment`、`Affliction` 与 `Models.EnchantmentModel.Amount`、`Models.AfflictionModel.Amount`。沿用 `StableIds.FromType` 与非负数值处理。商品快照和徽标复核按同一组值比较，新增纯 C# 身份与序列化测试。
+- 已验证 `RealtimeEventProcessor._candidate_payload` 透传四字段。历史商店请求保留零值。拾取升级先于附魔，免费商品与选牌的分差在显示舍入范围内一致（熔火蛋 + SHARP、毒素蛋 + NIMBLE）。VIGOROUS 有每战一次限制，现有引擎未建模。它与未知附魔、折磨均按候选披露非阻断缺口，折磨层数不推算分值。
+- 指定 Python 测试 **311/311** 通过（protocol* 15、v9_decision_pipeline 11、merchant_decision 21、cross_decision_invariants 11、deck_fitness 199、review 26、compatibility 28）。补测 merchant_upgrade_protocol 4、deck_target_protocol 7、mod_runtime_commit_contracts 24，合计 **346/346**，无跳过。未执行 C# 构建、ModBehaviorTests、Godot 布局测试、安装或 Steam 局内验收，未改发行身份。
 
 ### 4.4 Wave C 全量发行门禁、安装包产物与 CI 证据
 

@@ -1368,6 +1368,14 @@
         }
       }
     },
+    "noCardModifiers": {
+      "properties": {
+        "enchantment": { "const": null },
+        "enchantment_amount": { "const": null },
+        "affliction": { "const": null },
+        "affliction_amount": { "const": null }
+      }
+    },
     "decisionCandidateEnvelope": {
       "type": "object",
       "additionalProperties": false,
@@ -1765,13 +1773,10 @@
               "entity_id": { "const": null },
               "costs": { "maxItems": 0 },
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "properties": {
                   "card": { "const": null },
                   "upgrades": { "const": null },
-                  "enchantment": { "const": null },
-                  "enchantment_amount": { "const": null },
-                  "affliction": { "const": null },
-                  "affliction_amount": { "const": null },
                   "node_id": { "const": null },
                   "slot_id": { "const": null },
                   "offer_kind": { "const": null },
@@ -1799,10 +1804,11 @@
           "then": {
             "properties": {
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "required": ["node_id"],
                 "properties": {
-                  "node_id": { "type": "string", "minLength": 1 }
-                  ,
+                  "node_id": { "type": "string", "minLength": 1 },
+                  "upgrades": { "const": null },
                   "card": { "const": null },
                   "slot_id": { "const": null },
                   "action_id": { "const": null },
@@ -1853,6 +1859,7 @@
                   "required": ["offer_kind"]
                 },
                 "else": {
+                  "$ref": "#/$defs/noCardModifiers",
                   "properties": { "upgrades": { "const": null } }
                 }
               }
@@ -1918,10 +1925,11 @@
           "then": {
             "properties": {
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "required": ["action_id"],
                 "properties": {
-                  "action_id": { "type": "string", "minLength": 1 }
-                  ,
+                  "action_id": { "type": "string", "minLength": 1 },
+                  "upgrades": { "const": null },
                   "card": { "const": null },
                   "node_id": { "const": null },
                   "slot_id": { "const": null },
@@ -1944,6 +1952,7 @@
           "then": {
             "properties": {
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "required": ["operation"],
                 "properties": {
                   "operation": {
@@ -1976,6 +1985,7 @@
           "then": {
             "properties": {
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "required": [
                   "blessing_id",
                   "stage_id",
@@ -1984,6 +1994,7 @@
                 ],
                 "properties": {
                   "blessing_id": { "type": "string", "minLength": 1 },
+                  "upgrades": { "const": null },
                   "stage_id": { "type": "string", "minLength": 1 },
                   "option_id": { "type": "string", "minLength": 1 },
                   "card": { "const": null },
@@ -2010,9 +2021,11 @@
           "then": {
             "properties": {
               "payload": {
+                "$ref": "#/$defs/noCardModifiers",
                 "required": ["event_id", "page_id", "option_id", "effects"],
                 "properties": {
                   "event_id": { "type": "string", "minLength": 1 },
+                  "upgrades": { "const": null },
                   "page_id": { "type": "string", "minLength": 1 },
                   "option_id": { "type": "string", "minLength": 1 },
                   "card": { "const": null },

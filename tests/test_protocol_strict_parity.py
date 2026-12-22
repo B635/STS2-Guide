@@ -10,12 +10,16 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from realtime.protocol import GameStateEvent
+from realtime.protocol import DecisionCandidateEnvelope, GameStateEvent
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = ROOT / "protocol"
 FIXTURES = ROOT / "tests" / "fixtures" / "protocol"
+MODIFIERS = {
+    "enchantment": "SHARP", "enchantment_amount": 3,
+    "affliction": "ENTANGLED", "affliction_amount": 0,
+}
 
 
 class ProtocolStrictParityTests(unittest.TestCase):
@@ -40,7 +44,7 @@ class ProtocolStrictParityTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             GameStateEvent.model_validate(payload)
 
-    def test_valid_v9_production_and_v6_v7_replay_examples_have_parity(self):
+    def test_valid_v9_production_and_v6_to_v8_replay_examples_have_parity(self):
         v7 = json.loads(
             (FIXTURES / "state-v7.json").read_text(encoding="utf-8")
         )
@@ -49,9 +53,15 @@ class ProtocolStrictParityTests(unittest.TestCase):
                 encoding="utf-8"
             )
         )
+        v8 = dict(v7, schema_version=8, guide_preferences={"route_mode": "balanced"})
+        merchant = json.loads(
+            (PROTOCOL / "deck-targets-event.example.json").read_text(encoding="utf-8")
+        )
         for payload, expected_version in (
             (self.card_event, 9),
             (self.route_event, 9),
+            (merchant, 9),
+            (v8, 8),
             (v7, 7),
             (v6_route, 6),
         ):
@@ -379,6 +389,68 @@ class ProtocolStrictParityTests(unittest.TestCase):
         for name, invalid in cases:
             with self.subTest(name=name):
                 self.assert_schema_and_runtime_reject(invalid)
+
+    def test_v9_shop_and_reward_cards_share_optional_modifier_contract(self):
+        valid = [{}, dict.fromkeys(MODIFIERS), MODIFIERS]
+        valid.extend({key: value} for key, value in MODIFIERS.items())
+        for base in (self._merchant_payload(), self.card_event):
+            for fields in valid:
+                with self.subTest(kind=base["event_type"], fields=fields):
+                    event = copy.deepcopy(base)
+                    payload = event["candidates"][0]["payload"]
+                    for key in MODIFIERS:
+                        payload.pop(key, None)
+                    payload.update(fields)
+                    self.validator.validate(event)
+                    parsed = GameStateEvent.model_validate(event).candidates[0].payload
+                    for key in MODIFIERS:
+                        self.assertEqual(getattr(parsed, key), fields.get(key))
+            for key in MODIFIERS:
+                invalid = (-1, True, "1", 0.5) if key.endswith("_amount") else (1, "X" * 201)
+                for value in invalid:
+                    with self.subTest(kind=base["event_type"], key=key, value=value):
+                        event = copy.deepcopy(base)
+                        event["candidates"][0]["payload"][key] = value
+                        self.assert_schema_and_runtime_reject(event)
+
+    def test_v9_non_card_offers_allow_only_null_card_fields(self):
+        fields = {"upgrades": 0, **MODIFIERS}
+        for kind in ("relic", "potion", "card_removal"):
+            event = self._merchant_payload()
+            offer = event["candidates"][0]
+            if kind == "card_removal":
+                offer["entity_id"] = None
+            offer["payload"].update(offer_kind=kind, **dict.fromkeys(fields))
+            self.validator.validate(event)
+            GameStateEvent.model_validate(event)
+            for key, value in fields.items():
+                with self.subTest(kind=kind, field=key):
+                    invalid = copy.deepcopy(event)
+                    invalid["candidates"][0]["payload"][key] = value
+                    self.assert_schema_and_runtime_reject(invalid)
+
+    def test_v9_other_kinds_reject_card_modifiers_but_deck_edit_keeps_upgrades(self):
+        validator = self.validator.evolve(schema={"$ref": "#/$defs/decisionCandidateEnvelope"})
+        effects = self._event_choice_payload()["candidates"][0]["payload"]["effects"]
+        for kind, payload in (
+            ("skip", {}), ("leave", {}), ("route_node", {"node_id": "1:2"}),
+            ("rest_action", {"action_id": "HEAL"}),
+            ("deck_edit", {"operation": "upgrade", "upgrades": 0}),
+            ("neow_blessing", {"blessing_id": "B", "stage_id": "S", "option_id": "O", "effects": effects}),
+            ("event_option", {"event_id": "E", "page_id": "P", "option_id": "O", "effects": effects}),
+        ):
+            row = copy.deepcopy(self.card_event["candidates"][-1])
+            row.update(kind=kind, payload=payload, entity_id={"deck_edit": "BASH", "route_node": "1:2"}.get(kind))
+            validator.validate(row)
+            DecisionCandidateEnvelope.model_validate(row)
+            for key, value in {"upgrades": 0, **MODIFIERS}.items():
+                if key in payload:
+                    continue
+                with self.subTest(kind=kind, key=key):
+                    invalid = dict(row, payload={**payload, key: value})
+                    self.assertFalse(validator.is_valid(invalid))
+                    with self.assertRaises(ValidationError):
+                        DecisionCandidateEnvelope.model_validate(invalid)
 
     def test_v9_exact_followup_declares_its_child_decision_type(self):
         payload = self._event_choice_payload()
