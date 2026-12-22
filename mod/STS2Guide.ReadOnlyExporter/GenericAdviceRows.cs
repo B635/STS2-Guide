@@ -169,7 +169,7 @@ internal static class GenericAdviceRows
             : new DrawerRowPlan(allRows, null);
     }
 
-    private static bool IsLeaveCandidate(PendingDecisionCandidateView candidate)
+    internal static bool IsLeaveCandidate(PendingDecisionCandidateView candidate)
         => candidate.CandidateKind == "leave" || candidate.CandidateId == "leave";
 
     private static int MerchantBucket(PendingDecisionCandidateView candidate, double? score)

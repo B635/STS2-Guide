@@ -276,7 +276,11 @@ internal static class CardRewardAdvicePanel
             }
             try
             {
-                var result = AdviceFileReader.Read(advicePath, root => ReadMatchingRows(root, _pending));
+                string? confidence = null;
+                var result = AdviceFileReader.Read(
+                    advicePath,
+                    root => ReadMatchingRows(root, _pending, out confidence)
+                );
                 var rows = result.Value;
                 if (rows is null)
                 {
@@ -285,7 +289,12 @@ internal static class CardRewardAdvicePanel
                     return;
                 }
                 _lastRows = rows;
-                ContextDrawer.Render(_drawerHandle, rows, result.Availability);
+                ContextDrawer.Render(
+                    _drawerHandle,
+                    rows,
+                    result.Availability,
+                    confidence: confidence
+                );
                 SyncBadges();
                 _lastWriteTicks = writeTicks;
             }
@@ -303,8 +312,10 @@ internal static class CardRewardAdvicePanel
 
     private static IReadOnlyList<ContextDrawerRow>? ReadMatchingRows(
         JsonElement root,
-        PendingDecisionView pending)
+        PendingDecisionView pending,
+        out string? confidence)
     {
+        confidence = null;
         if (!AdviceCompatibilityReader.MatchesCurrentRuntime(root)
             || !GuidePreferencesMatch(root, pending.RouteMode)
             || !TryReadString(root, "run_id", out var runId)
@@ -458,6 +469,24 @@ internal static class CardRewardAdvicePanel
         }
         if (!matched.All(value => value) || !recommendedMatched)
             return null;
+        var skipIndex = pending.CanSkip ? expected.Count - 1 : -1;
+        double? skipBaseline = skipIndex >= 0
+            && expected[skipIndex] == "skip"
+            && ScoreText.IsValid(rows[skipIndex].Score)
+            ? rows[skipIndex].Score
+            : null;
+        if (skipIndex >= 0)
+        {
+            for (var index = 0; index < rows.Length; index++)
+            {
+                rows[index] = rows[index] with
+                {
+                    BaselineScore = skipBaseline,
+                    IsBaseline = index == skipIndex,
+                };
+            }
+        }
+        confidence = AdviceContractReader.ReadConfidence(recommendation);
         return rows;
     }
 
@@ -581,7 +610,8 @@ internal static class CardRewardAdvicePanel
                 holder,
                 holder.Hitbox,
                 row.Score,
-                row.Recommended
+                row.Recommended,
+                row.BaselineScore
             ));
         }
         Badges.Sync(_screen, targets);

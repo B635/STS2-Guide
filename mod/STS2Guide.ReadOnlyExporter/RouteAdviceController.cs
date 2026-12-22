@@ -175,7 +175,12 @@ internal static class RouteAdviceController
                     Invalidate(result.Availability);
                     return;
                 }
-                ContextDrawer.Render(_drawer, matched.Rows, result.Availability);
+                ContextDrawer.Render(
+                    _drawer,
+                    matched.Rows,
+                    result.Availability,
+                    confidence: matched.Confidence
+                );
                 RouteMapOverlay.Render(
                     _screen,
                     _pending.DecisionId,
@@ -255,9 +260,10 @@ internal static class RouteAdviceController
         }
         var rows = ReadRows(candidates, recommendation, pending);
         var presentation = ReadPresentation(rawPresentation, recommendation, pending);
+        var confidence = AdviceContractReader.ReadConfidence(recommendation);
         return rows is null || presentation is null
             ? null
-            : new RouteAdvice(rows, presentation);
+            : new RouteAdvice(rows, presentation, confidence);
     }
 
     private static IReadOnlyList<ContextDrawerRow>? ReadRows(
@@ -586,7 +592,8 @@ internal static class RouteAdviceController
 
     private sealed record RouteAdvice(
         IReadOnlyList<ContextDrawerRow> Rows,
-        RoutePresentation Presentation
+        RoutePresentation Presentation,
+        string? Confidence
     );
 }
 

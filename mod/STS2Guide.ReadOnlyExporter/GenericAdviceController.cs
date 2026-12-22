@@ -176,9 +176,16 @@ internal static class GenericAdviceController
             {
                 IReadOnlyDictionary<string, GenericCandidateAdvice>? adviceById = null;
                 DrawerRowPlan plan = default;
+                string? confidence = null;
                 var result = AdviceFileReader.Read(
                     path,
-                    root => ReadMatchingRows(root, _pending, out adviceById, out plan)
+                    root => ReadMatchingRows(
+                        root,
+                        _pending,
+                        out adviceById,
+                        out plan,
+                        out confidence
+                    )
                 );
                 var rows = result.Value;
                 if (rows is null)
@@ -188,7 +195,13 @@ internal static class GenericAdviceController
                     return;
                 }
                 _lastAdviceById = adviceById;
-                ContextDrawer.Render(_drawer, plan.AllRows, result.Availability, plan.CollapsedRows);
+                ContextDrawer.Render(
+                    _drawer,
+                    plan.AllRows,
+                    result.Availability,
+                    plan.CollapsedRows,
+                    confidence
+                );
                 SyncBadges();
                 _lastWriteTicks = ticks;
             }
@@ -208,10 +221,12 @@ internal static class GenericAdviceController
         JsonElement root,
         PendingDecisionView pending,
         out IReadOnlyDictionary<string, GenericCandidateAdvice>? adviceById,
-        out DrawerRowPlan plan)
+        out DrawerRowPlan plan,
+        out string? confidence)
     {
         adviceById = null;
         plan = default;
+        confidence = null;
         if (!AdviceCompatibilityReader.MatchesCurrentRuntime(root)
             || !StringEquals(root, "run_id", pending.RunId)
             || !StringEquals(root, "event_id", pending.EventId)
@@ -359,8 +374,32 @@ internal static class GenericAdviceController
         {
             return null;
         }
+        if (pending.EventType == "merchant")
+        {
+            double? leaveBaseline = null;
+            for (var index = 0; index < expected.Count; index++)
+            {
+                if (GenericAdviceRows.IsLeaveCandidate(expected[index]))
+                {
+                    if (ScoreText.IsValid(rows[index].Score))
+                    {
+                        leaveBaseline = rows[index].Score;
+                    }
+                    break;
+                }
+            }
+            for (var index = 0; index < expected.Count; index++)
+            {
+                rows[index] = rows[index] with
+                {
+                    BaselineScore = leaveBaseline,
+                    IsBaseline = GenericAdviceRows.IsLeaveCandidate(expected[index]),
+                };
+            }
+        }
         plan = GenericAdviceRows.BuildPlan(pending.EventType, expected, rows);
         adviceById = matchedAdvice;
+        confidence = AdviceContractReader.ReadConfidence(recommendation);
         return plan.AllRows;
     }
 

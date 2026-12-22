@@ -11,6 +11,7 @@
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ContextDrawerRowView.cs" Link="ContextDrawerRowView.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ScoreText.cs" Link="ScoreText.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/AdviceAvailability.cs" Link="AdviceAvailability.cs" />
+    <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/AdviceContractReader.cs" Link="AdviceContractReader.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/ProtocolModels.cs" Link="ProtocolModels.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/InPlaceBadgeLayout.cs" Link="InPlaceBadgeLayout.cs" />
     <Compile Include="../../mod/STS2Guide.ReadOnlyExporter/InPlaceScoreBadges.cs" Link="InPlaceScoreBadges.cs" />

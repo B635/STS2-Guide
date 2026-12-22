@@ -203,21 +203,25 @@ internal sealed class InPlaceScoreBadges
 
     private sealed class BadgeView
     {
-        private static readonly Color RecommendedBg = new(0.19F, 0.14F, 0.06F, 0.92F);
-        private static readonly Color RecommendedBorder = new(1F, 0.78F, 0.24F, 0.98F);
-        private static readonly Color RecommendedText = new(1F, 0.84F, 0.34F);
+        private static readonly Color RecommendedBg = new(0.20F, 0.14F, 0.05F, 0.95F);
+        private static readonly Color RecommendedBorder = new(1F, 0.80F, 0.26F, 1F);
+        private static readonly Color RecommendedText = new(1F, 0.88F, 0.40F);
 
-        private static readonly Color StandardBg = new(0.05F, 0.08F, 0.13F, 0.90F);
-        private static readonly Color StandardBorder = new(0.44F, 0.66F, 0.92F, 0.92F);
-        private static readonly Color StandardText = new(0.90F, 0.95F, 1F);
+        private static readonly Color StandardBg = new(0.045F, 0.075F, 0.13F, 0.93F);
+        private static readonly Color StandardBorder = new(0.46F, 0.68F, 0.94F, 0.94F);
+        private static readonly Color StandardText = new(0.93F, 0.96F, 1F);
 
-        private static readonly Color BelowBg = new(0.06F, 0.07F, 0.09F, 0.78F);
-        private static readonly Color BelowBorder = new(0.34F, 0.38F, 0.44F, 0.65F);
-        private static readonly Color BelowText = new(0.64F, 0.69F, 0.76F);
+        private static readonly Color BelowBg = new(0.055F, 0.065F, 0.088F, 0.84F);
+        private static readonly Color BelowBorder = new(0.34F, 0.39F, 0.46F, 0.72F);
+        private static readonly Color BelowText = new(0.66F, 0.71F, 0.78F);
 
-        private static readonly Color MissingBg = new(0.06F, 0.07F, 0.09F, 0.72F);
-        private static readonly Color MissingBorder = new(0.30F, 0.34F, 0.40F, 0.55F);
-        private static readonly Color MissingText = new(0.58F, 0.63F, 0.70F);
+        private static readonly Color MissingBg = new(0.055F, 0.065F, 0.088F, 0.78F);
+        private static readonly Color MissingBorder = new(0.30F, 0.35F, 0.42F, 0.62F);
+        private static readonly Color MissingText = new(0.60F, 0.65F, 0.72F);
+
+        private static readonly Color DropShadow = new(0F, 0F, 0F, 0.55F);
+        private static readonly Color TextShadow = new(0F, 0F, 0F, 0.72F);
+        private static readonly Color TextOutline = new(0F, 0F, 0F, 0.65F);
 
         internal PanelContainer Node { get; }
         private readonly Label _label;
@@ -241,6 +245,10 @@ internal sealed class InPlaceScoreBadges
                 ContentMarginRight = 7,
                 ContentMarginTop = 2,
                 ContentMarginBottom = 2,
+                ShadowColor = DropShadow,
+                ShadowSize = 4,
+                ShadowOffset = new Vector2(0F, 2F),
+                AntiAliasing = true,
             };
             Node = new PanelContainer
             {
@@ -258,12 +266,19 @@ internal sealed class InPlaceScoreBadges
                 MouseFilter = Control.MouseFilterEnum.Ignore,
             };
             _label.AddThemeFontSizeOverride("font_size", 15);
+            _label.AddThemeColorOverride("font_shadow_color", TextShadow);
+            _label.AddThemeConstantOverride("shadow_offset_x", 0);
+            _label.AddThemeConstantOverride("shadow_offset_y", 1);
+            _label.AddThemeConstantOverride("shadow_outline_size", 2);
+            _label.AddThemeColorOverride("font_outline_color", TextOutline);
+            _label.AddThemeConstantOverride("outline_size", 1);
             Node.AddChild(_label);
         }
 
         internal void Apply(InPlaceBadgeSpec spec)
         {
             _label.Text = spec.Text;
+            var isRecommended = spec.Tone == InPlaceBadgeTone.Recommended;
             var (bg, border, text) = spec.Tone switch
             {
                 InPlaceBadgeTone.Recommended => (RecommendedBg, RecommendedBorder, RecommendedText),
@@ -271,8 +286,17 @@ internal sealed class InPlaceScoreBadges
                 InPlaceBadgeTone.BelowBaseline => (BelowBg, BelowBorder, BelowText),
                 _ => (MissingBg, MissingBorder, MissingText),
             };
+            var borderWidth = isRecommended ? 2 : 1;
             _style.BgColor = bg;
             _style.BorderColor = border;
+            _style.BorderWidthLeft = borderWidth;
+            _style.BorderWidthTop = borderWidth;
+            _style.BorderWidthRight = borderWidth;
+            _style.BorderWidthBottom = borderWidth;
+            _style.ContentMarginLeft = isRecommended ? 8 : 7;
+            _style.ContentMarginRight = isRecommended ? 8 : 7;
+            _style.ContentMarginTop = isRecommended ? 3 : 2;
+            _style.ContentMarginBottom = isRecommended ? 3 : 2;
             _label.AddThemeColorOverride("font_color", text);
         }
     }

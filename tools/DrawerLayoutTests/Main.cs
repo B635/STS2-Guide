@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Godot;
 using STS2Guide.ReadOnlyExporter;
 
@@ -22,6 +23,7 @@ public partial class Main : Control
             await CheckReasonsAndNames();
             await CheckExpandedScrollingAndNarrowRoute();
             await CheckCompactExpandToggleAndReset();
+            await CheckConfidenceBaselineAndDynamicHeight();
             await CheckInPlaceBadgeBindingLifecycle();
             await CheckKeyedScreenBadgeLifecycle();
             GD.Print("DRAWER_LAYOUT_PASS");
@@ -58,6 +60,11 @@ public partial class Main : Control
             ContextDrawer.Reposition(handle);
         }
         var panel = GetNode<PanelContainer>("STS2GuideContextDrawer");
+        Require(panel.Size.X <= 1920F * 0.30F + 0.5F && panel.Size.X <= 316.5F,
+            $"Drawer width {panel.Size.X} exceeded 1080p budget");
+        Require(panel.GetGlobalRect().Position.X >= -0.5F
+            && panel.GetGlobalRect().End.X <= 1920.5F,
+            "Drawer escaped horizontal viewport bounds");
         var scroll = panel.FindChild("STS2GuideContextDrawerScroll", true, false) as ScrollContainer
             ?? throw new Exception("Missing production scroll container");
         var rows = scroll.GetChild<VBoxContainer>(0);
@@ -232,6 +239,218 @@ public partial class Main : Control
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private async Task CheckConfidenceBaselineAndDynamicHeight()
+    {
+        // 1. AdviceContractReader.ReadConfidence pure contract checks.
+        string? ParseConfidence(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return AdviceContractReader.ReadConfidence(doc.RootElement);
+        }
+        Require(ParseConfidence("""{"confidence":"low"}""") == "low", "Low confidence must parse");
+        Require(ParseConfidence("""{"confidence":"medium"}""") == "medium", "Medium confidence must parse");
+        Require(ParseConfidence("""{"confidence":"high"}""") == "high", "High confidence must parse");
+        Require(ParseConfidence("""{"confidence":"extreme"}""") is null, "Unknown confidence must return null");
+        Require(ParseConfidence("""{}""") is null, "Missing confidence must return null");
+
+        // 2. ContextDrawerRowView.FormatDelta deterministic rounding & sign checks.
+        Require(ContextDrawerRowView.FormatDelta(53.4, 51.0, false, out var posSign) == "+2.4" && posSign == 1,
+            "Positive delta mismatch");
+        Require(ContextDrawerRowView.FormatDelta(51.0, 51.0, false, out var zeroSign) == "0.0" && zeroSign == 0,
+            "Zero delta mismatch");
+        Require(ContextDrawerRowView.FormatDelta(50.2, 51.0, false, out var negSign) == "-0.8" && negSign == -1,
+            "Negative delta mismatch");
+        Require(ContextDrawerRowView.FormatDelta(50.98, 51.0, false, out var nearNegSign) == "0.0" && nearNegSign == 0,
+            "Near-zero negative delta must not format as -0.0");
+        Require(ContextDrawerRowView.FormatDelta(51.02, 51.0, false, out var nearPosSign) == "0.0" && nearPosSign == 0,
+            "Near-zero positive delta must not format as +0.0");
+        Require(ContextDrawerRowView.FormatDelta(51.0, 51.0, true, out _) is null,
+            "Baseline row must hide relative delta");
+        Require(ContextDrawerRowView.FormatDelta(null, 51.0, false, out _) is null,
+            "Missing score must hide relative delta");
+        Require(ContextDrawerRowView.FormatDelta(58.0, null, false, out _) is null,
+            "Missing baseline must hide relative delta");
+
+        // 3. Viewport width <= 30% & bounds at 1080p and 720p, confidence/Partial status,
+        //    3-tier baseline styling, and dynamic height recalculation on ToggleReasons.
+        var rows = new[]
+        {
+            new ContextDrawerRow(
+                "[牌] 愚蠢射击 · 75g",
+                58.4,
+                true,
+                new[]
+                {
+                    "高性价比输出牌，有效补足当前牌组前期伤害。",
+                    "费用与当前能量曲线契合，且存在明确协同收益。",
+                },
+                BaselineScore: 51.0,
+                IsBaseline: false
+            ),
+            new ContextDrawerRow(
+                "[遗] 歌弓 · 150g",
+                51.0,
+                false,
+                new[] { "与离开基准评分持平。" },
+                BaselineScore: 51.0,
+                IsBaseline: false
+            ),
+            new ContextDrawerRow(
+                "[药] 弱效药水 · 50g",
+                48.6,
+                false,
+                new[] { "低于离开基准，建议保留金币。" },
+                BaselineScore: 51.0,
+                IsBaseline: false
+            ),
+            new ContextDrawerRow(
+                "离开",
+                51.0,
+                false,
+                null,
+                BaselineScore: 51.0,
+                IsBaseline: true
+            ),
+            new ContextDrawerRow(
+                "[药] 未知药水 · 50g",
+                null,
+                false,
+                null,
+                BaselineScore: 51.0,
+                IsBaseline: false
+            ),
+        };
+
+        foreach (var viewport in new[] { new Vector2I(1920, 1080), new Vector2I(1280, 720) })
+        {
+            GetWindow().Size = viewport;
+            var handle = ContextDrawer.Show(
+                this,
+                null,
+                "商店建议",
+                rows.Select(row => row.Caption).ToList()
+            );
+            ContextDrawer.Render(handle, rows, AdviceAvailability.Ready, confidence: "low");
+            await Settle(handle);
+
+            var panel = GetNode<PanelContainer>("STS2GuideContextDrawer");
+            T Find<T>(string name) where T : Node => (T)panel.FindChild(name, true, false);
+            var panelRect = panel.GetGlobalRect();
+            Require(panel.Size.X <= viewport.X * 0.30F + 0.5F && panel.Size.X <= 316.5F,
+                $"Viewport {viewport.X}x{viewport.Y}: drawer width {panel.Size.X} exceeded 30%/316px budget");
+            Require(panelRect.Position.X >= -0.5F && panelRect.End.X <= viewport.X + 0.5F,
+                $"Viewport {viewport.X}x{viewport.Y}: drawer escaped horizontal bounds");
+            Require(panelRect.Position.Y >= 9F && panelRect.End.Y <= viewport.Y - 9F,
+                $"Viewport {viewport.X}x{viewport.Y}: drawer escaped vertical bounds");
+
+            var caption0 = Find<Label>("CandidateCaption0");
+            var score0 = Find<Label>("CandidateScore0");
+            Require(caption0.GetGlobalRect().End.X <= score0.GetGlobalRect().Position.X + 0.5F,
+                $"Viewport {viewport.X}x{viewport.Y}: long shop caption overlapped score");
+
+            // Status bar: Ready + low confidence -> amber warning text.
+            var status = Find<Label>("STS2GuideStatusLabel");
+            Require(status.Text == "置信度偏低 · 接近平局或含未建模项",
+                $"Low confidence status text mismatch: '{status.Text}'");
+            var lowColor = status.GetThemeColor("font_color");
+            Require(lowColor.R > 0.85F && lowColor.G > 0.65F && lowColor.B < 0.50F,
+                $"Low confidence status color must be soft amber, got {lowColor}");
+
+            // Status bar: Partial -> amber partial-coverage text.
+            ContextDrawer.Render(handle, rows, AdviceAvailability.Partial, confidence: "medium");
+            Require(status.Text == "部分候选暂缺估值", $"Partial status text mismatch: '{status.Text}'");
+            var partialColor = status.GetThemeColor("font_color");
+            Require(partialColor.R > 0.85F && partialColor.G > 0.65F && partialColor.B < 0.50F,
+                $"Partial status color must be soft amber, got {partialColor}");
+
+            // Status bar: Ready + high/medium -> cool neutral suitability message.
+            ContextDrawer.Render(handle, rows, AdviceAvailability.Ready, confidence: "high");
+            Require(status.Text == "局面适合度 · 非胜率", $"Ready status text mismatch: '{status.Text}'");
+            var readyColor = status.GetThemeColor("font_color");
+            Require(readyColor.B > readyColor.R, $"Ready status color must be cool neutral, got {readyColor}");
+
+            // 3-tier row hierarchy & relative deltas.
+            var marker0 = Find<Label>("CandidateMarker0");
+            var delta0 = Find<Label>("CandidateDelta0");
+            var delta1 = Find<Label>("CandidateDelta1");
+            var delta2 = Find<Label>("CandidateDelta2");
+            var delta3 = Find<Label>("CandidateDelta3");
+            var delta4 = Find<Label>("CandidateDelta4");
+            var row0Style = (StyleBoxFlat)Find<PanelContainer>("CandidateRow0").GetThemeStylebox("panel");
+            var row1Style = (StyleBoxFlat)Find<PanelContainer>("CandidateRow1").GetThemeStylebox("panel");
+            var row2Style = (StyleBoxFlat)Find<PanelContainer>("CandidateRow2").GetThemeStylebox("panel");
+            var caption1Color = Find<Label>("CandidateCaption1").GetThemeColor("font_color");
+            var caption2Color = Find<Label>("CandidateCaption2").GetThemeColor("font_color");
+            var caption4Color = Find<Label>("CandidateCaption4").GetThemeColor("font_color");
+
+            Require(marker0.Visible && marker0.Text == "★", "Recommended row must show golden star marker");
+            Require(row0Style.BgColor.R > row0Style.BgColor.B && row0Style.BorderColor.R > 0.90F,
+                "Recommended row must use warm deep gold background and gold border");
+            Require(row1Style.BgColor.B > row1Style.BgColor.R && caption1Color.R > 0.85F,
+                "Standard row at baseline must use clean navy background and bright text");
+            Require(caption2Color.R < caption1Color.R - 0.15F && row2Style.BgColor.A < row1Style.BgColor.A,
+                "Below-baseline row must be visually dimmed relative to standard row");
+            Require(caption4Color.R < caption1Color.R - 0.20F && Find<Label>("CandidateScore4").Text == "--",
+                "Unscored row must show -- with dimmed text");
+
+            Require(delta0.Visible && delta0.Text == "+7.4", $"Row 0 delta mismatch: '{delta0.Text}'");
+            Require(delta0.GetThemeColor("font_color").G > delta0.GetThemeColor("font_color").R,
+                "Positive delta must use soft teal-green color");
+            Require(delta1.Visible && delta1.Text == "0.0", $"Row 1 delta mismatch: '{delta1.Text}'");
+            Require(delta2.Visible && delta2.Text == "-2.4", $"Row 2 delta mismatch: '{delta2.Text}'");
+            Require(delta2.GetThemeColor("font_color").R > delta2.GetThemeColor("font_color").G,
+                "Negative delta must use soft muted coral color");
+            Require(!delta3.Visible, "Baseline row (离开) must not show relative delta");
+            Require(!delta4.Visible, "Unscored row must not show relative delta");
+
+            // Dynamic height recalculation on ToggleReasons WITHOUT manual Reposition polling!
+            await Settle(handle);
+            var scroll = Find<ScrollContainer>("STS2GuideContextDrawerScroll");
+            var details0 = Find<Button>("CandidateDetails0");
+            var reason0 = Find<Label>("CandidateReasons0");
+            var lastRow = Find<Control>("CandidateRow4");
+            var collapsedHeight = panel.Size.Y;
+
+            details0.EmitSignal(BaseButton.SignalName.Pressed);
+            for (var frame = 0; frame < 3; frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            var expandedHeight = panel.Size.Y;
+            Require(reason0.Visible, "Clicking + button must expand reasons");
+            Require(expandedHeight > collapsedHeight + 10F,
+                $"ToggleReasons must expand drawer height without Reposition: {collapsedHeight} -> {expandedHeight}");
+            Require(panel.GetGlobalRect().End.Y <= viewport.Y - 9F,
+                $"Expanded drawer escaped viewport bottom at {viewport.X}x{viewport.Y}");
+            Require(lastRow.GetGlobalRect().End.Y <= scroll.GetGlobalRect().End.Y + 1F,
+                $"Expanded reasons clipped final row at {viewport.X}x{viewport.Y}");
+
+            // Collapse via +/− button and verify height shrinks back automatically.
+            details0.EmitSignal(BaseButton.SignalName.Pressed);
+            for (var frame = 0; frame < 3; frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Require(!reason0.Visible, "Clicking − button must collapse reasons");
+            Require(MathF.Abs(panel.Size.Y - collapsedHeight) <= 2F,
+                $"Collapsing reasons must restore drawer height: expected {collapsedHeight}, got {panel.Size.Y}");
+
+            // Clicking row caption/header also toggles reasons.
+            var click = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true };
+            caption0.EmitSignal(Control.SignalName.GuiInput, click);
+            for (var frame = 0; frame < 3; frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Require(reason0.Visible && panel.Size.Y > collapsedHeight + 10F,
+                "Clicking row header/caption with reasons must toggle open and resize drawer");
+            caption0.EmitSignal(Control.SignalName.GuiInput, click);
+            for (var frame = 0; frame < 3; frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            Require(!reason0.Visible && MathF.Abs(panel.Size.Y - collapsedHeight) <= 2F,
+                "Clicking row header/caption again must collapse reasons and restore drawer height");
+
+            ContextDrawer.Hide(handle);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+    }
+
     private async Task CheckInPlaceBadgeBindingLifecycle()
     {
         GetWindow().Size = new Vector2I(1280, 720);
@@ -307,6 +526,20 @@ public partial class Main : Control
         Require(shown[0].GlobalPosition.X < shown[1].GlobalPosition.X
             && shown[1].GlobalPosition.X < shown[2].GlobalPosition.X,
             "Badges must align left-to-right with their bound holders");
+        foreach (var badge in shown)
+        {
+            Require(badge.MouseFilter == MouseFilterEnum.Ignore,
+                "In-place badge container must keep MouseFilter.Ignore");
+            var label = badge.GetChildren().OfType<Label>().Single();
+            Require(label.MouseFilter == MouseFilterEnum.Ignore,
+                "In-place badge label must keep MouseFilter.Ignore");
+            var style = (StyleBoxFlat)badge.GetThemeStylebox("panel");
+            Require(style.ShadowSize >= 4 && style.ShadowColor.A > 0.4F,
+                "In-place badge must render a soft dark drop shadow for readability");
+            Require(label.HasThemeColorOverride("font_shadow_color")
+                && label.HasThemeConstantOverride("shadow_outline_size"),
+                "In-place badge label must configure shadow/outline theme overrides");
+        }
 
         Require(!Sync(bound, rows: 2) && VisibleBadges().Count == 0,
             "Missing advice rows must clear badges");

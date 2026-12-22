@@ -15,18 +15,21 @@ internal readonly record struct ContextDrawerHandle(long Value)
 internal static class ContextDrawer
 {
     private const float MinWidth = 160F;
-    private const float MaxWidth = 280F;
-    private const float ViewportRatio = 0.18F;
+    private const float MaxWidth = 316F;
+    private const float ViewportRatio = 0.21F;
     private const float MaxViewportCoverage = 0.3F;
-    private const float RowHeight = 32F;
-    private const float HeaderHeight = 42F;
-    private const float StatusHeight = 22F;
-    private const float RouteModeHeight = 38F;
+    private const float RowHeight = 30F;
+    private const float HeaderHeight = 34F;
+    private const float StatusHeight = 20F;
+    private const float RouteModeHeight = 34F;
     private const float EdgeMargin = 10F;
     private const float ToggleWidth = 30F;
     private const float ToggleHeight = 48F;
     private const float ToggleOverlap = 2F;
     private const double SlideDuration = 0.22;
+    private static readonly Color StatusNeutral = new(0.64F, 0.74F, 0.86F);
+    private static readonly Color StatusAmber = new(0.96F, 0.78F, 0.36F);
+    private static readonly Color StatusWarning = new(0.88F, 0.64F, 0.56F);
     private static readonly object Gate = new();
 
     private static Control? _owner;
@@ -43,6 +46,7 @@ internal static class ContextDrawer
     private static IReadOnlyList<ContextDrawerRow>? _collapsedRows;
     private static bool _showAllRows;
     private static AdviceAvailability _lastAvailability = AdviceAvailability.Waiting;
+    private static string? _lastConfidence;
     private static long _rowGeneration;
     private static int _expandedRow = -1;
     private static Label? _statusLabel;
@@ -125,7 +129,8 @@ internal static class ContextDrawer
         ContextDrawerHandle handle,
         IReadOnlyList<ContextDrawerRow> rows,
         AdviceAvailability availability = AdviceAvailability.Ready,
-        IReadOnlyList<ContextDrawerRow>? collapsedRows = null)
+        IReadOnlyList<ContextDrawerRow>? collapsedRows = null,
+        string? confidence = null)
     {
         lock (Gate)
         {
@@ -140,6 +145,7 @@ internal static class ContextDrawer
             if (_collapsedRows is null)
                 _showAllRows = false;
             _lastAvailability = availability;
+            _lastConfidence = confidence;
             RenderActiveRows();
         }
     }
@@ -160,9 +166,7 @@ internal static class ContextDrawer
         {
             _expandedRow = -1;
         }
-        if (_statusLabel is not null)
-            _statusLabel.Text = _lastAvailability == AdviceAvailability.Ready
-                ? "局面适合度 · 非胜率" : AdviceAvailabilityText.Message(_lastAvailability);
+        UpdateStatusLabel();
         for (var index = 0; index < rows.Count; index++)
         {
             var row = rows[index];
@@ -171,17 +175,51 @@ internal static class ContextDrawer
         if (_expandedRow >= 0 && !_rows[_expandedRow].HasReasons)
             _expandedRow = -1;
 
-        var buttonChanged = UpdateExpandRowsButton();
-        if (rebuilt || buttonChanged)
-            PlaceInternal();
+        UpdateExpandRowsButton();
+        PlaceInternal();
     }
 
-    private static bool UpdateExpandRowsButton()
+    private static void UpdateStatusLabel()
+    {
+        if (_statusLabel is null || !GodotObject.IsInstanceValid(_statusLabel))
+            return;
+        string text;
+        Color color;
+        if (_lastAvailability == AdviceAvailability.Ready
+            && string.Equals(_lastConfidence, "low", StringComparison.Ordinal))
+        {
+            text = "置信度偏低 · 接近平局或含未建模项";
+            color = StatusAmber;
+        }
+        else if (_lastAvailability == AdviceAvailability.Partial)
+        {
+            text = AdviceAvailabilityText.Message(AdviceAvailability.Partial);
+            color = StatusAmber;
+        }
+        else if (_lastAvailability == AdviceAvailability.Ready)
+        {
+            text = "局面适合度 · 非胜率";
+            color = StatusNeutral;
+        }
+        else if (_lastAvailability == AdviceAvailability.Waiting)
+        {
+            text = AdviceAvailabilityText.Message(AdviceAvailability.Waiting);
+            color = StatusNeutral;
+        }
+        else
+        {
+            text = AdviceAvailabilityText.Message(_lastAvailability);
+            color = StatusWarning;
+        }
+        _statusLabel.Text = text;
+        _statusLabel.AddThemeColorOverride("font_color", color);
+    }
+
+    private static void UpdateExpandRowsButton()
     {
         if (_expandRowsButton is null || !GodotObject.IsInstanceValid(_expandRowsButton))
-            return false;
+            return;
         var shouldShow = _collapsedRows is not null && _fullRows.Count > _collapsedRows.Count;
-        var visibilityChanged = _expandRowsButton.Visible != shouldShow;
         _expandRowsButton.Visible = shouldShow;
         if (shouldShow)
         {
@@ -190,7 +228,6 @@ internal static class ContextDrawer
                 ? "收起 ▴"
                 : $"展开其余 {hiddenCount} 项 ▾";
         }
-        return visibilityChanged;
     }
 
     private static void ToggleAllRows(ContextDrawerHandle handle)
@@ -202,7 +239,7 @@ internal static class ContextDrawer
             _showAllRows = !_showAllRows;
             _expandedRow = -1;
             RenderActiveRows();
-            PlaceInternal();
+            ScheduleDeferredReposition(handle);
         }
     }
 
@@ -217,7 +254,18 @@ internal static class ContextDrawer
             _expandedRow = _expandedRow == index ? -1 : index;
             for (var i = 0; i < _rows.Count; i++)
                 _rows[i].SetExpanded(i == _expandedRow);
+            PlaceInternal();
+            ScheduleDeferredReposition(handle);
         }
+    }
+
+    private static void ScheduleDeferredReposition(ContextDrawerHandle handle)
+    {
+        Callable.From(() =>
+        {
+            Reposition(handle);
+            Callable.From(() => Reposition(handle)).CallDeferred();
+        }).CallDeferred();
     }
 
     internal static void Reposition(ContextDrawerHandle handle)
@@ -273,8 +321,8 @@ internal static class ContextDrawer
         };
         panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
         {
-            BgColor = new Color(0.025F, 0.035F, 0.055F, 0.84F),
-            BorderColor = new Color(0.35F, 0.48F, 0.62F, 0.88F),
+            BgColor = new Color(0.025F, 0.038F, 0.062F, 0.88F),
+            BorderColor = new Color(0.35F, 0.50F, 0.66F, 0.88F),
             CornerRadiusTopLeft = 12,
             CornerRadiusTopRight = 12,
             CornerRadiusBottomLeft = 12,
@@ -283,10 +331,10 @@ internal static class ContextDrawer
             BorderWidthTop = 2,
             BorderWidthRight = 2,
             BorderWidthBottom = 2,
-            ContentMarginLeft = 12,
-            ContentMarginTop = 10,
-            ContentMarginRight = 12,
-            ContentMarginBottom = 10,
+            ContentMarginLeft = 10,
+            ContentMarginTop = 9,
+            ContentMarginRight = 10,
+            ContentMarginBottom = 9,
         });
 
         var column = new VBoxContainer
@@ -294,7 +342,7 @@ internal static class ContextDrawer
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
-        column.AddThemeConstantOverride("separation", 5);
+        column.AddThemeConstantOverride("separation", 4);
         _column = column;
         panel.AddChild(column);
 
@@ -305,24 +353,27 @@ internal static class ContextDrawer
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            CustomMinimumSize = new Vector2(0F, HeaderHeight - 10F),
+            CustomMinimumSize = new Vector2(0F, HeaderHeight - 8F),
         };
-        heading.AddThemeFontSizeOverride("font_size", 20);
+        heading.AddThemeFontSizeOverride("font_size", 17);
         heading.AddThemeColorOverride(
             "font_color",
-            new Color(0.78F, 0.88F, 1F)
+            new Color(0.82F, 0.90F, 1F)
         );
         column.AddChild(heading);
 
         _statusLabel = new Label
         {
+            Name = "STS2GuideStatusLabel",
             Text = AdviceAvailabilityText.Message(AdviceAvailability.Waiting),
             ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = Control.MouseFilterEnum.Ignore,
             CustomMinimumSize = new Vector2(0F, StatusHeight),
         };
-        _statusLabel.AddThemeFontSizeOverride("font_size", 14);
+        _statusLabel.AddThemeFontSizeOverride("font_size", 13);
+        _statusLabel.AddThemeColorOverride("font_color", StatusNeutral);
         column.AddChild(_statusLabel);
 
         if (routeMode is not null)
@@ -374,7 +425,7 @@ internal static class ContextDrawer
             MouseFilter = Control.MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        rowColumn.AddThemeConstantOverride("separation", 5);
+        rowColumn.AddThemeConstantOverride("separation", 4);
         _rowColumn = rowColumn;
         scroll.AddChild(rowColumn);
 
@@ -385,16 +436,30 @@ internal static class ContextDrawer
         {
             Name = "STS2GuideExpandRowsButton",
             Text = "",
-            Flat = true,
+            Flat = false,
             Visible = false,
             MouseFilter = Control.MouseFilterEnum.Stop,
             FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0F, 26F),
         };
-        expandButton.AddThemeFontSizeOverride("font_size", 14);
-        expandButton.AddThemeColorOverride("font_color", new Color(0.76F, 0.86F, 0.98F));
-        expandButton.AddThemeColorOverride("font_hover_color", new Color(1F, 0.82F, 0.36F));
+        expandButton.AddThemeFontSizeOverride("font_size", 13);
+        expandButton.AddThemeColorOverride("font_color", new Color(0.78F, 0.88F, 0.98F));
+        expandButton.AddThemeColorOverride("font_hover_color", new Color(1F, 0.84F, 0.38F));
+        expandButton.AddThemeColorOverride("font_pressed_color", new Color(1F, 0.78F, 0.24F));
+        expandButton.AddThemeStyleboxOverride(
+            "normal",
+            BuildActionButtonStyle(new Color(0.08F, 0.12F, 0.18F, 0.48F), new Color(0.32F, 0.46F, 0.64F, 0.38F))
+        );
+        expandButton.AddThemeStyleboxOverride(
+            "hover",
+            BuildActionButtonStyle(new Color(0.14F, 0.21F, 0.31F, 0.86F), new Color(0.58F, 0.76F, 0.96F, 0.72F))
+        );
+        expandButton.AddThemeStyleboxOverride(
+            "pressed",
+            BuildActionButtonStyle(new Color(0.20F, 0.26F, 0.36F, 0.95F), new Color(1F, 0.80F, 0.32F, 0.88F))
+        );
         expandButton.Pressed += () => ToggleAllRows(expandHandle);
         column.AddChild(expandButton);
         _expandRowsButton = expandButton;
@@ -449,8 +514,25 @@ internal static class ContextDrawer
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0F, RouteModeHeight - 4F),
         };
-        button.AddThemeFontSizeOverride("font_size", 14);
-        button.AddThemeColorOverride("font_disabled_color", new Color(1F, 0.78F, 0.24F));
+        button.AddThemeFontSizeOverride("font_size", 13);
+        button.AddThemeColorOverride("font_disabled_color", new Color(1F, 0.80F, 0.28F));
+        button.AddThemeColorOverride("font_hover_color", new Color(0.96F, 0.98F, 1F));
+        button.AddThemeStyleboxOverride(
+            "normal",
+            BuildActionButtonStyle(new Color(0.08F, 0.12F, 0.18F, 0.65F), new Color(0.30F, 0.42F, 0.56F, 0.45F))
+        );
+        button.AddThemeStyleboxOverride(
+            "hover",
+            BuildActionButtonStyle(new Color(0.14F, 0.20F, 0.30F, 0.88F), new Color(0.55F, 0.72F, 0.92F, 0.72F))
+        );
+        button.AddThemeStyleboxOverride(
+            "pressed",
+            BuildActionButtonStyle(new Color(0.18F, 0.24F, 0.35F, 0.96F), new Color(0.85F, 0.72F, 0.36F, 0.85F))
+        );
+        button.AddThemeStyleboxOverride(
+            "disabled",
+            BuildActionButtonStyle(new Color(0.20F, 0.15F, 0.06F, 0.90F), new Color(1F, 0.78F, 0.24F, 0.92F))
+        );
         var handle = _activeHandle;
         button.Pressed += () => RouteModePressed(handle, routeMode);
         row.AddChild(button);
@@ -555,7 +637,7 @@ internal static class ContextDrawer
         return new StyleBoxFlat
         {
             BgColor = background,
-            BorderColor = new Color(0.35F, 0.48F, 0.62F, 0.88F),
+            BorderColor = new Color(0.35F, 0.50F, 0.66F, 0.88F),
             BorderWidthLeft = 0,
             BorderWidthTop = 2,
             BorderWidthRight = 2,
@@ -564,6 +646,25 @@ internal static class ContextDrawer
             CornerRadiusBottomRight = 10,
         };
     }
+
+    private static StyleBoxFlat BuildActionButtonStyle(Color background, Color border)
+        => new()
+        {
+            BgColor = background,
+            BorderColor = border,
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 5,
+            CornerRadiusTopRight = 5,
+            CornerRadiusBottomLeft = 5,
+            CornerRadiusBottomRight = 5,
+            ContentMarginLeft = 6,
+            ContentMarginRight = 6,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
+        };
 
     private static void Toggle()
     {
@@ -724,6 +825,7 @@ internal static class ContextDrawer
         _collapsedRows = null;
         _showAllRows = false;
         _lastAvailability = AdviceAvailability.Waiting;
+        _lastConfidence = null;
         _rowGeneration++;
         _expandedRow = -1;
         _routeModeButtons = new Dictionary<string, Button>(

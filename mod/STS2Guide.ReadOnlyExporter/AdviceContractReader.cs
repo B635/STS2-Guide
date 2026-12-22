@@ -42,6 +42,21 @@ internal static class AdviceContractReader
             && HasUniqueStringArray(recommendation, "data_gaps");
     }
 
+    internal static string? ReadConfidence(JsonElement recommendation)
+    {
+        if (recommendation.ValueKind == JsonValueKind.Object
+            && recommendation.TryGetProperty("confidence", out var value)
+            && value.ValueKind == JsonValueKind.String)
+        {
+            var confidence = value.GetString();
+            if (confidence is "low" or "medium" or "high")
+            {
+                return confidence;
+            }
+        }
+        return null;
+    }
+
     internal static bool HasCandidateMetadata(JsonElement candidate)
     {
         if (!candidate.TryGetProperty("rank", out var rank)
