@@ -1,0 +1,119 @@
+# TASK-033：`0.6.0-alpha.0` 高频限时/计数遗物机制、Phase 4 引擎解耦、多决策评测、商店附魔与混合 UI 升级
+
+- 状态：待实现
+- 创建日期：2026-12-21
+- 基线提交：`main` `bbdcc1b`（`0.5.0-alpha.0` / Mod `0.5.0` / `Policy Bundle v13`，全量门禁 `1,042 / 1,042` PASS 与 GitHub Actions CI `3/3` 全绿；尚未完成本机安装与 Steam 局内实机验收）
+- 目标发行基线：`0.6.0-alpha.0` / Mod `0.6.0` / `Steam STS2 v0.115.0` / `Policy Bundle v14`
+- 关联文档：[`docs/product-spec.md`](../../product-spec.md)（第 2.3 节、第 2.8 节末尾）、[`AGENTS.md`](../../../AGENTS.md)、[`docs/tasks/README.md`](../README.md)
+
+## 1. 目标与边界
+
+本任务承接 `0.5.0-alpha.0`（`bbdcc1b`）之后的持续产品化迭代，聚焦四项可验证目标：
+
+1. **高频限时/跨战计数遗物机制、Phase 4 引擎解耦与多决策评测（Wave A1）**：
+   - 按程序集 IL 事实建模限时与跨战计数遗物原语（`uses.combats`、`limit: next_combat_only`、`counter: run`，如 `BONE_TEA`、`EMBER_TEA`、`TEA_OF_DISCOURTESY`、`PEN_NIB`、`NUNCHAKU`、`INK_BOTTLE`、`HAPPY_FLOWER`），按剩余战斗窗口折现或期望周期计算，运行期计数未知时显式披露，绝不伪造精确计数；
+   - 以零行为漂移完成 `advisor/deck_mechanics.py` Phase 4 结构解耦，继续保持 `advisor/deck_mechanics.py` 稳定门面；
+   - 新增 `scripts/evaluate_decisions.py` 多决策离线评估与第 2 幕跳过率诊断工具，输出留出法/成对 Bootstrap 报告（先诊断再调参，不盲改权重）。
+2. **混合模式 UI 体验升级（Wave A2）**：
+   - 保持纯只读零侵入与策略侧栏 `<= 30%` 视口红线，升级 `ContextDrawer` 视觉排版，展示后端置信度提示（低置信/接近平局）、相对“跳过/离开”基准分差、低于基准项视觉弱化与展开理由后动态贴合高度；
+   - 优化原地只读分数角标的投影与对比度可读性，并通过无头 Godot Mono 布局回归与 C# 行为测试。
+3. **商店卡牌商品附魔协同协议扩展（Wave B）**：
+   - 在 v9 协议上以向后兼容可选字段增加商店卡牌商品 `enchantment` / `enchantment_amount` / `affliction`，同步 schema、示例、`realtime/protocol.py`、`MerchantObserver.cs`、`advisor/merchant.py` 与跨端测试，并与选牌候选共用统一实例解析链。
+4. **版本同步、全量发行门禁打包与 CI 3/3 全绿（Wave C）**：
+   - 同步兼容清单、Mod、协议示例、打包产物与状态文档至 `0.6.0-alpha.0` / Mod `0.6.0` / `Steam STS2 v0.115.0` / `Policy Bundle v14`，完成全量门禁、安装包构建、payload 审计与 GitHub Actions CI `3/3` 全绿。
+
+**不变边界**：
+- 本地、只读、Harmony Postfix、`affects_gameplay: false`，不自动点击、不改存档、不联网；
+- 评分不使用社区先验，不引入在线学习或盲目权重拟合；
+- 商店附魔字段为 v9 向后兼容可选增量字段，旧录制回放缺省时安全降级；
+- `ContextDrawer` 保持纯只读且视口宽度不超过 `30%`，不修改候选原始校验语义；
+- 不以自动测试、安装包构建或 CI 通过替代本机安装与 Steam 局内实机验收。
+
+## 2. 波次分工与验收标准
+
+### Wave A1：限时/计数遗物原语 + `deck_mechanics.py` Phase 4 零漂移解耦 + `scripts/evaluate_decisions.py`
+
+- **指定实现角色**：Codex `gpt-6.3-astra high`
+- **工作内容**：
+  - **`advisor/deck_mechanics.py` Phase 4 零漂移解耦**：先在 `0.5.0` 基线上锁定 Golden 79 与 Stratified 260 输出哈希，在独立纯拆分步骤中完成 Phase 4 模块化拆出并保持 `advisor/deck_mechanics.py` 门面与对外符号兼容，验证严格逐字节零漂移；
+  - **高频限时/跨战计数遗物原语**：在零漂移拆分基线上接入 `uses.combats`、`limit: next_combat_only`、`counter: run` 原语（覆盖 `BONE_TEA`、`EMBER_TEA`、`TEA_OF_DISCOURTESY`、`PEN_NIB`、`NUNCHAKU`、`INK_BOTTLE`、`HAPPY_FLOWER` 等程序集事实条目），按剩余战斗窗口折现或期望周期建模；当运行期当前计数不可得或未知时显式披露估值边界/缺口，绝不伪造精确计数；
+  - **多决策质量评测与第 2 幕诊断工具链（`scripts/evaluate_decisions.py`）**：离线聚合多决策基准，输出留出法（holdout）与成对 Bootstrap 置信区间报告，并专项诊断第 2 幕跳过率、高分差/低分差区间与跨决策一致性表现；本波次仅产出可复现诊断报告与工具测试，不盲改评分权重。
+- **涉及主要文件**：
+  - `advisor/deck_mechanics.py`、`advisor/mechanics/`（Phase 4 拆分与限时/计数遗物原语）；
+  - `scripts/evaluate_decisions.py`（多决策离线评估与第 2 幕跳过率诊断）；
+  - 对应单元测试与回归测试（`tests/`）。
+- **验收标准**：
+  - Phase 4 纯拆分提交在 Golden 79 与 Stratified 260 上与 `0.5.0` 基线逐字节零漂移；
+  - 新增限时/计数遗物均附程序集事实核对、单调性/窗口折现单测与未知计数显式披露断言，且 Golden 79 保持 `obvious_errors_first == 0`；
+  - `scripts/evaluate_decisions.py` 可离线稳定运行并输出留出法/成对 Bootstrap 及第 2 幕跳过率诊断摘要，附单元测试；
+  - Python 全量单测通过。
+
+### Wave A2：混合模式 UI 体验升级与 Godot Mono 布局回归
+
+- **指定实现角色**：Swarm UI
+- **工作内容**：
+  - **`ContextDrawer` 升级**（`ContextDrawer.cs`、`ContextDrawerRow.cs`、`ContextDrawerRowView.cs` 及相关只读展示组件）：
+    - 展示来自后端已验证建议的置信度提示（低置信 / 接近平局）；
+    - 展示候选相对“跳过 / 离开”基准的分差，并对低于基准项进行视觉弱化；
+    - 展开本地评分依据后动态贴合抽屉高度，并优化行距、对齐、截断与排版层次；
+    - 严守纯只读零侵入、`<= 30%` 视口宽度红线与无效/失联即时清除语义。
+  - **原地只读分数角标视觉优化**（`InPlaceScoreBadges.cs`、`InPlaceBadgeLayout.cs`、`InPlaceBadgeBinding.cs`）：优化角标投影、描边/对比度与清晰度，不干扰原生按钮点击。
+  - **布局与行为回归**：补充无头 Godot Mono `DrawerLayoutTests`（覆盖动态高度、置信度提示、相对基准分差、低于基准视觉弱化、窄窗/大字体与 `<= 30%` 视口红线）与 C# `ModBehaviorTests`。
+- **验收标准**：
+  - Mod 编译 `0` 警告 `0` 错误；
+  - 无头 Godot Mono `DrawerLayoutTests` 与 C# `ModBehaviorTests` 全绿；
+  - 全部改动保持纯只读、`affects_gameplay: false`，未引入任何点击拦截或协议破坏性变更。
+
+### Wave B：商店商品附魔协同协议扩展
+
+- **工作内容**：
+  - **协议与消费者基础**：在 `protocol/state-event.schema.json`、对应协议示例（`protocol/examples/*.json`）与 `realtime/protocol.py` 中，为商店卡牌商品新增向后兼容的可选字段 `enchantment`、`enchantment_amount`、`affliction`；历史录制缺失这些字段时必须安全降级并保持向后兼容；
+  - **Mod 生产者**：在 `mod/STS2Guide.ReadOnlyExporter/MerchantObserver.cs` 中使用经本机 `v0.115.0` `sts2.dll` 程序集核实的类型与成员只读导出商店卡牌商品的附魔、附魔数值与折磨字段（不得通过 UI 文本或宽泛反射猜测），实施报告写明核实的类型、成员与验证方式；
+  - **商店策略集成**：在 `advisor/merchant.py` 中接入与选牌候选统一的卡牌实例解析链（拾取升级 → 附魔/折磨 → 未支持修饰器显式报候选缺口），保证附魔/折磨对商店卡牌估值与选牌一致；
+  - **跨端测试**：补充 schema 校验、旧录制兼容回放、C# `MerchantObserver` 导出行为测试及 `advisor/merchant.py` 附魔/折磨协同与未支持修饰器缺口回归测试。
+- **验收标准**：
+  - `protocol/state-event.schema.json`、协议示例、`realtime/protocol.py`、`MerchantObserver.cs`、`advisor/merchant.py` 与跨端测试完全一致；
+  - 既有 v1–v9 历史录制回放测试全部通过；
+  - Mod 编译 `0` 警告 `0` 错误，Python 与 C# 全量测试全绿。
+
+### Wave C：`0.6.0-alpha.0` 全量门禁打包与 CI `3/3` 全绿
+
+- **工作内容**：
+  - 统一升级发行身份至 **`0.6.0-alpha.0` / Mod `0.6.0` / `Steam STS2 v0.115.0` / `Policy Bundle v14`**（同步 `packaging/compatibility.json`、Mod 清单/内嵌元数据、协议示例、策略版本号、`release_fingerprint` 与文档）；
+  - 执行完整发行构建与审计（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe` 与 `scripts/audit_public_beta.py`）；
+  - 完成独立审查并确认推送后的 GitHub Actions CI `3/3` 全绿。
+- **验收标准**：
+  - 全量 Python 单元测试（含无头 Godot Mono `DrawerLayoutTests` 与 C# `ModBehaviorTests`）全绿，0 失败 / 0 错误 / 0 跳过；
+  - Mod `0.6.0` 三件套（DLL / JSON / PCK）编译 `0` 警告 `0` 错误；
+  - 冻结 EXE `--startup-check`、Inno Setup 6 安装包（`STS2-Guide-0.6.0-alpha.0-win-x64-setup.exe`）与 `scripts/audit_public_beta.py` payload 审计全部通过；
+  - GitHub Actions CI `3/3` 全绿，独立审查无阻断项。
+
+## 3. 实机验收诚实边界
+
+- 遵循 `AGENTS.md` 完成定义：**代码存在、自动测试通过、安装包构建完成、CI `3/3` 全绿**均不等于**本机安装核对或 Steam 局内实机验收完成**。
+- 前序 `0.4.0-alpha.0`（`b41c572`）与 `0.5.0-alpha.0`（`bbdcc1b`）均**尚未完成**本机安装包/Mod 三件套安装核对及 Steam 正常窗口局内实机验收；旧版本实机结论不得直接继承。
+- `TASK-033` 各波次代码、全量门禁、安装包构建、CI `3/3` 与独立审查全部通过后，状态先转入 **`待安装与真机验收`**，明确保留以下实机待办，仅在补齐真实本机安装与局内回归证据后才可标记已验收：
+  1. 关闭游戏与旧版 Guide 后，安装 `STS2-Guide-0.6.0-alpha.0-win-x64-setup.exe` 与 Mod `0.6.0` 三件套并核对文件与哈希；
+  2. 在 Steam 正常窗口局内逐项验收全 7 类决策、多角色（含愚者）、3 屏原地只读分数角标（含投影与对比度可读性）、策略侧栏置信度/分差/低于基准弱化/动态贴合高度、商店附魔商品观察、限时/计数遗物提示与 `PRECISE_SCISSORS` 单牌移除联动。
+
+## 4. 实施与审查记录
+
+### 4.1 Wave A1 实施记录（Codex `gpt-6.3-astra high`）
+
+待填写。
+
+### 4.2 Wave A2 实施记录（Swarm UI）
+
+待填写。
+
+### 4.3 Wave B 实施记录（商店附魔协同协议扩展）
+
+待填写。
+
+### 4.4 Wave C 全量发行门禁、安装包产物与 CI 证据
+
+待填写。
+
+### 4.5 独立审查结论
+
+待审查。

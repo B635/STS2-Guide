@@ -116,7 +116,7 @@ class CardProfile:
     @cached_property
     def play_effects(self) -> tuple:
         return tuple(
-            (effect, effect.get("kind"), _needs_resolution(effect) or self.card_id == "SOVEREIGN_BLADE")
+            (effect, effect.get("kind"), _needs_resolution(effect))
             for effect in self.effects
         )
 
@@ -138,6 +138,13 @@ class RelicProfile:
     category: str
     mechanics: tuple
     powers: tuple = ()
+    # Analytic-only effects. A single-fight simulator without counter state
+    # must not grant them at full strength every fight or every turn.
+    projections: tuple = ()
+
+    @property
+    def combat_mechanics(self) -> tuple:
+        return self.mechanics + self.projections
 
 
 @dataclass(frozen=True)
@@ -935,6 +942,30 @@ def enchant(profile: CardProfile, fact: Optional[Mapping], amount: float) -> tup
     return replace(profile, effects=tuple(effects), upgraded_profile=upgraded), tuple(gaps)
 
 
+def _relic_projection(mechanic: Mapping) -> bool:
+    """Validate the period/window separately, then the ordinary combat effect."""
+    base = dict(mechanic)
+    if base.get("counter") == "run" and "modifier" in base:
+        period = {"damage": "every", "hand_draw": "every_turns"}.get(base["modifier"])
+        if not period or type(base.get(period)) is not int or base[period] <= 0:
+            return False
+        del base["counter"], base[period]
+        if set(base) & {"turns", "turns_from", "every_turns"}:
+            return False
+    elif base.get("when") in {"combat_start", "turn_start"}:
+        if base.get("limit") == "next_combat_only":
+            del base["limit"]
+        else:
+            uses = base.pop("uses", None)
+            if not isinstance(uses, Mapping) or set(uses) != {"combats"}:
+                return False
+            if type(uses["combats"]) is not int or uses["combats"] <= 0:
+                return False
+    else:
+        return False
+    return unsupported_reason(base) is None
+
+
 def relic_profile(
     repository: RelationalRepository,
     relic_id: str,
@@ -943,6 +974,7 @@ def relic_profile(
     if fact is None or fact.get("status") != "converted":
         return None, (f"relic_fact_missing:{relic_id}",)
     supported, relic_powers, gaps = [], [], list(_unknowable(fact, f"relics:{relic_id}"))
+    projections = []
     for mechanic in fact.get("mechanics") or ():
         # SongBow (starter relic) uses AfterRoomEntered gated on CombatRoom
         # (all three combat room types), firing once on entering every fight.
@@ -973,7 +1005,9 @@ def relic_profile(
                 gaps.extend(use_gaps)
                 continue
         reason = unsupported_reason(mechanic)
-        if reason:
+        if reason and _relic_projection(mechanic):
+            projections.append(mechanic)
+        elif reason:
             gaps.append(f"relic_mechanic_unsupported:{relic_id}:{reason}")
         else:
             supported.append(mechanic)
@@ -983,7 +1017,7 @@ def relic_profile(
             power_id = class_to_entity_id(str(effect["power"]))
             gaps.extend(_unknowable(repository.find_assembly_fact("powers", power_id), f"powers:{power_id}"))
     return RelicProfile(
-        relic_id, str(fact.get("category") or ""), tuple(supported), tuple(relic_powers),
+        relic_id, str(fact.get("category") or ""), tuple(supported), tuple(relic_powers), tuple(projections),
     ), tuple(dict.fromkeys(gaps))
 
 

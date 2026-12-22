@@ -18,6 +18,29 @@ from test_campfire_decision import _candidate, _heal, _request, _route, _world
 from test_merchant_decision import ROOT, _candidate as offer, _targets, card
 
 
+class DecisionEvaluationTests(unittest.TestCase):
+    def test_paired_bootstrap_gives_equal_weight_to_long_and_short_runs(self):
+        from scripts.evaluate_decisions import Result, run_delta
+
+        long = Result("a", 2, "X", "pick", "skip", "pick")
+        short = Result("b", 2, "X", "skip", "skip", "skip")
+        player = lambda r: r.reference == "skip"
+        engine = lambda r: r.v3 == "skip"
+        self.assertIsNone(run_delta([long] * 8, player, engine))
+        ci = run_delta([long] * 8 + [short], player, engine)
+        self.assertEqual((ci.n, ci.delta, ci.ci_low, ci.ci_high), (2, 0.5, 0.0, 1.0))
+
+    def test_skip_attribution_requires_strict_lead_after_removing_factor(self):
+        from scripts.evaluate_decisions import diagnose
+
+        self.assertEqual(diagnose(None, 2, 0, ("missing",)), "未评分")
+        self.assertEqual(diagnose(0.9, 2, 0, ()), "近似平局")
+        self.assertEqual(diagnose(1, 2, 0, ()), "门槛翻转")
+        self.assertEqual(diagnose(2, 2, -2.1, ()), "前瞻翻转")
+        self.assertEqual(diagnose(2, 2, -2, ("gap",)), "候选缺口")
+        self.assertEqual(diagnose(2, 2, 2, ()), "其余分差")
+
+
 class DirectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

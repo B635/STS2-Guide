@@ -671,46 +671,36 @@ class EventPolicyReleaseDbTests(unittest.TestCase):
         self.assertGreater(low_tea.candidates[0].score, 54.0)
         self.assertLess(high_tea.candidates[0].score, 50.0)
 
-    def test_unmodeled_event_relics_degrade_honestly_instead_of_flat_bonus(self):
-        # TeaMaster: BONE_TEA / EMBER_TEA / TEA_OF_DISCOURTESY all have unmodeled limited-use
-        # mechanics; scoring must honestly degrade to uncertain rather than recommending penalty tea.
-        req = DecisionRequest.create(
-            decision_id="event:teamaster:1",
-            decision_type=EVENT_OPTION,
-            world=self._world(hp=60, gold=200),
-            candidates=[
-                DecisionCandidate.create(
-                    "BONE",
-                    {
-                        "candidate_kind": "event_option",
-                        "event_id": "TEA_MASTER",
-                        "page_id": "PAGE_5566778899AABBCC",
-                        "option_id": "TEA_MASTER.pages.INITIAL.options.BONE_TEA",
-                        "costs": [{"kind": "gold", "amount": 50, "resource_id": None}],
-                        "effects": [_effect("add_relic", entity_type="relics", entity_id="BONE_TEA", target_mode="specific")],
-                    },
-                    label="骨茶",
-                ),
-                DecisionCandidate.create(
-                    "DISCOURTESY",
-                    {
-                        "candidate_kind": "event_option",
-                        "event_id": "TEA_MASTER",
-                        "page_id": "PAGE_5566778899AABBCC",
-                        "option_id": "TEA_MASTER.pages.INITIAL.options.TEA_OF_DISCOURTESY",
-                        "costs": [],
-                        "effects": [_effect("add_relic", entity_type="relics", entity_id="TEA_OF_DISCOURTESY", target_mode="specific")],
-                    },
-                    label="失礼之茶",
-                ),
-            ],
-        )
-        result = self.policy.recommend(req)
-        self.assertEqual(result.status, "uncertain")
-        self.assertIsNone(result.recommended_candidate_id)
-        self.assertTrue(
-            any("relic_mechanic_unsupported:TEA_OF_DISCOURTESY" in g for g in result.data_gaps)
-        )
+    def test_tea_master_discloses_windows_and_never_prefers_dead_draws(self):
+        # Keep the original two-option case, then include the longer buff.
+        # This deck draws on exhaust: replacement draws must not turn the
+        # unplayable cards that displaced useful draws into a net gain.
+        def tea(relic, price):
+            return _candidate(
+                relic,
+                [_effect("add_relic", entity_type="relics", entity_id=relic, target_mode="specific")],
+                event_id="TEA_MASTER", page_id="PAGE_5566778899AABBCC",
+                option_id=f"TEA_MASTER.pages.INITIAL.options.{relic}",
+                costs=[{"kind": "gold", "amount": price, "resource_id": None}] if price else [],
+            )
+
+        options = [tea("BONE_TEA", 50), tea("TEA_OF_DISCOURTESY", 0), tea("EMBER_TEA", 50)]
+        for count in (2, 3):
+            req = DecisionRequest.create(
+                decision_id="event:teamaster:1", decision_type=EVENT_OPTION,
+                world=self._world(hp=60, gold=200), candidates=options[:count],
+            )
+            result = self.policy.recommend(req)
+            self.assertEqual(result.status, "recommend")
+            self.assertIn(result.recommended_candidate_id, {"BONE_TEA", "EMBER_TEA"})
+            for row in result.candidates:
+                self.assertIn(f"relic_runtime_counter_unknown:{row.candidate_id}", row.data_gaps)
+                delta = next(f["delta"] for f in row.factors if f["code"] == "relic_change")
+                if row.candidate_id == "TEA_OF_DISCOURTESY":
+                    self.assertLess(row.score, 50.0)
+                    self.assertLess(delta, 0.0)
+                else:
+                    self.assertGreater(delta, 0.0)
 
 
 if __name__ == "__main__":

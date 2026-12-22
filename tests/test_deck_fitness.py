@@ -1895,11 +1895,10 @@ class FilteredExhaustAndUpgradeTests(IndependentReviewFixTests):
         }), "effect_key:then")
         self.assertIn("card_effect_unsupported:SCRAPE:effect_filter:unsupported", self.profile("SCRAPE")[1])
         self.assertIn("relic_mechanic_unsupported:POWER_CELL:effect_key:filter", self.relic("POWER_CELL")[1])
-        # Upgrades of the played card or of a generated card, limited uses.
+        # Upgrades of the played card or of a generated card.
         self.assertEqual(effect_unsupported({"kind": "upgrade_cards", "scope": "played_card", "count": 1}),
                          "upgrade_cards:scope:played_card")
         self.assertTrue(self.relic("RAZOR_TOOTH")[1])
-        self.assertEqual(self.relic("BONE_TEA")[1], ("relic_mechanic_unsupported:BONE_TEA:key:uses",))
 
 
 class HighCostAffordabilityTests(unittest.TestCase):
@@ -2663,6 +2662,66 @@ class Wave2GenericPrimitivesTests(unittest.TestCase):
         repeated = self.fight([trigger, generator, spend, replay], extra_enemies=1.0)
         self.assertGreater(repeated["frontload"], self.fight([trigger, generator, spend])["frontload"])
         self.assertEqual(repeated["aoe"], 6.0)
+
+    def _relic_capabilities(self, cards, relic_id, fights=10, *, period=None):
+        from advisor.deck_fitness import PARAMETERS_KEY
+        from advisor.deck_mechanics import Situation, deck_capabilities
+
+        relic, gaps = self.relic(relic_id)
+        self.assertEqual(gaps, ())
+        if period is not None:
+            relic = replace(relic, mechanics=({**relic.mechanics[0], "every": period},))
+        situation = Situation(6.0, 0.0, 10.0, {"MONSTER": fights}, 1.0, 0)
+        caps, gaps = deck_capabilities(
+            cards, [relic], situation, self.repository.mechanic_constant(PARAMETERS_KEY),
+        )
+        self.assertEqual(gaps, (f"relic_runtime_counter_unknown:{relic_id}",))
+        return caps
+
+    def test_run_damage_and_energy_only_count_matching_plays(self):
+        attack = self.profile("STRIKE_IRONCLAD")[0]
+        skill = self.profile("DEFEND_IRONCLAD")[0]
+        for n in (0, 5, 10):
+            cards = [attack] * n + [skill] * (10 - n)
+            base = self.fight(cards)
+            damage = self._relic_capabilities(cards, "PEN_NIB")["frontload"]
+            self.assertAlmostEqual(damage, base["frontload"] * 1.1)
+            if n:
+                self.assertGreater(damage, base["frontload"])
+            else:
+                self.assertEqual(damage, 0)
+            # Two feedback updates before the final pass, at 1 energy/10 attacks.
+            rate = n / 100.0
+            energy = self._relic_capabilities(cards, "NUNCHAKU")["energy"]
+            self.assertAlmostEqual(energy, base["energy"] * (1 + rate + rate ** 2))
+
+    def test_run_turn_and_play_periods_are_applied_once(self):
+        cards = [self.profile("STRIKE_IRONCLAD")[0]] * 10
+        for relic, turns in (("HAPPY_FLOWER", 3), ("FAKE_HAPPY_FLOWER", 5)):
+            self.assertAlmostEqual(self._relic_capabilities(cards, relic)["energy"], (3 + 1 / turns) / 5)
+        for relic, delta in (("PENDULUM", 1 / 3), ("POLLINOUS_CORE", 2 / 4)):
+            self.assertAlmostEqual(self._relic_capabilities(cards, relic)["cycle"], delta)
+        # This assembly has no Ink Bottle. Exercise the same event shape
+        # using a reviewed draw trigger and a synthetic ten-play period.
+        self.assertEqual(self.relic("INK_BOTTLE"), (None, ("relic_fact_missing:INK_BOTTLE",)))
+        self.assertAlmostEqual(self._relic_capabilities(cards, "IRON_CLUB")["cycle"], 3 / 4)
+        self.assertAlmostEqual(self._relic_capabilities(cards, "IRON_CLUB", period=10)["cycle"], 3 / 10)
+
+    def test_limited_effects_use_remaining_fights_and_keep_their_sign(self):
+        cards = [self.profile("STRIKE_IRONCLAD")[0]] * 5 + [self.profile("DEFEND_IRONCLAD")[0]] * 5
+        base = self.fight(cards)
+        for relic, window in (("BONE_TEA", 1), ("EMBER_TEA", 5), ("TEA_OF_DISCOURTESY", 1)):
+            with self.subTest(relic=relic):
+                full = self._relic_capabilities(cards, relic, 1)
+                delta = full["frontload"] - base["frontload"]
+                if relic == "TEA_OF_DISCOURTESY":
+                    self.assertLess(delta, 0)
+                    self.assertLessEqual(full["energy"], base["energy"])
+                else:
+                    self.assertGreater(delta, 0)
+                for fights in (2, 5, 10):
+                    caps = self._relic_capabilities(cards, relic, fights)
+                    self.assertAlmostEqual(caps["frontload"] - base["frontload"], delta * min(1, window / fights))
 
     def test_star_quantity_triggers_and_run_counter_use_paid_units(self):
         child, gaps = self.profile("CHILD_OF_THE_STARS")

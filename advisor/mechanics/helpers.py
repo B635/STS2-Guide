@@ -83,7 +83,7 @@ def _upgrades_in_fight(cards: Sequence[CardProfile], relics: Sequence[RelicProfi
     ] + [
         m.get("effect") or {} for c in cards for use in c.powers for m in use.mechanics
     ] + [
-        m.get("effect") or {} for relic in relics for m in relic.mechanics
+        m.get("effect") or {} for relic in relics for m in relic.combat_mechanics
     ] + [
         m.get("effect") or {} for relic in relics for use in relic.powers for m in use.mechanics
     ]
