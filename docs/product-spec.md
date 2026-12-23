@@ -299,6 +299,8 @@ TASK-020 收口商店/篝火真实目标资格：
 
 2026-12-21 `0.6.0-alpha.0`（[`TASK-033`](tasks/TASK-033-060-polish-and-eval/README.md)）继续沿本节推进高频限时/计数遗物建模、引擎 Phase 4 零漂移解耦、多决策质量评测工具链、商店附魔协同协议扩展与混合模式 UI 体验升级；已确认的行为边界与门禁登记于第 2.8 节末尾；Steam 局内实机验收仍按诚实边界单独追踪。
 
+2026-12-23 `0.7.0-alpha.0`（[`TASK-034`](tasks/TASK-034-070-hardening-and-engine-fixes/README.md)）推进实机前离线加固里程碑，涵盖 Mod 与实时链路 P0 稳定性加固（Track 1A）、评分引擎结构完整度与高频通用原语（Track 1B）、赛后复盘/AI Coach/评测卫生（Track 1C）以及 `0.7.0-alpha.0` 全量发行门禁与强制实机门禁（Track 2）；已确认的行为边界、零盲目调参红线与实机硬门禁登记于第 2.8 节末尾。完成 `0.7.0-alpha.0` 构建与 CI `3/3` 全绿后转入 `待安装与真机验收`，在完成覆盖全 6 角色（含愚者）的 Steam `v0.115.0` 实机验收前不得继续堆叠未经实机验证的发行版本。
+
 ### 2.4 扩展策略与高级偏好（2026-09-25，TASK-022）
 
 用户要求继续完善商店、Boss、权重和事件，不限于样式。沿用统一决策内核与只读边界：
@@ -686,6 +688,31 @@ TASK-020 收口商店/篝火真实目标资格：
 - **商店卡牌商品附魔与折磨协议扩展**：在 v9 协议的商店卡牌商品上增加向后兼容的可选增量字段 `enchantment`、`enchantment_amount` 与 `affliction`（旧录制缺失时安全降级），并在评分层与选牌候选共用统一卡牌实例解析链（拾取升级 → 附魔/折磨 → 未支持修饰器显式报缺口）；协议 schema、示例、生产者、消费者与测试同步更新。
 - **混合模式 UI 体验边界**：坚持纯只读零侵入与策略侧栏 `<= 30%` 视口宽度红线，不改变候选原始校验语义与按需展开定位；允许在抽屉内展示后端置信度提示（低置信/接近平局）、相对“跳过/离开”基准的分差、低于基准项的视觉弱化、展开理由后的动态贴合高度，以及原地只读分数角标的投影与对比度优化。
 - **多决策质量评测工具链**：离线输出留出法（holdout）与成对 Bootstrap 评估报告，并专项诊断第 2 幕跳过率与跨决策表现；严格遵循“先诊断、再人工决策调参”原则，不盲改权重，不引入在线学习或自动权重拟合。
+
+#### 补充：0.7.0 实机前离线加固、评分结构完整度与复盘评测卫生（2026-12-23，TASK-034）
+
+以下行为边界与发布红线已确认为 `0.7.0-alpha.0`（[`TASK-034`](tasks/TASK-034-070-hardening-and-engine-fixes/README.md)，目标基线 `0.7.0-alpha.0` / Mod `0.7.0` / `Steam STS2 v0.115.0` / `Policy Bundle v15`）实机前离线加固范围，继续坚持本地只读、无社区先验与实机诚实边界：
+
+- **Track 1A（Mod 与实时链路 P0 稳定性加固）**：
+  - Alt+F4 或进程异常退出后自动恢复孤儿决策状态，杜绝整局死锁；
+  - `ContextDrawer` 增加 `IsInsideTree()` / `GetViewport()` 空引用保护与延迟重定位安全校验；
+  - Mod 与 Python 文件桥/托盘统一使用 Windows `FileShare.ReadWrite | FileShare.Delete` 及有界 I/O 重试，避免瞬时文件共享冲突；
+  - 补齐 `RunManager.CleanUp` 观察器与 `RunStateReader.Clear()` 状态清理，防止跨局残留；
+  - 修复 `StateEventWriter` 子-父决策恢复（含 `deck_edit_targets` 8 键恢复语义），加固事件转战斗、商店删牌取消、重掷与窄视口边界，并修复 `.host.lock` 与 spool 序列保序问题。
+- **Track 1B（评分引擎结构完整度与通用原语）**：
+  - 修复多流派 `scaling` 归因（Focus/充能球、锻造/君王之刃、中毒、末日、Osty、旋律/箭袋）、循环感知的能力牌/消耗牌稀释与 `SELF_POWERS` 生效期；
+  - 修复 `Sovereign Blade` 重抽率与非互相挤占的 `Retain` 能量分配，以及 `DOUBLE_ENERGY` 与平滑能量方差余量；
+  - 对齐 `EventPolicy` 6 倍升级/删牌尺度；修复 `RelicChoiceValuer` 已审来源判定（恢复 73 件已审遗物进入估值）；保留 `enchantment_amount=0` 语义；将计数遗物非阻断披露与商店/Neow 低置信锁解耦；
+  - 按程序集 IL 事实补齐 4 项高频真实决策通用原语（`when: energy_spent`、带过滤条件的 `effect:move_card`、职业卡池均值 `add_card:pool`、`effect:add_keyword`），严格保持零实体 ID 硬编码；
+  - 从生产冻结 EXE 打包中退役实验性 V4（`combat_calibration.json`），不将未切换实验数据打入发行包；
+  - **禁止盲目拟合权重**：在取得新鲜且未泄露的 `v0.115.0` 真机对局数据前，严禁对 `pick_margin_by_act` 等评分权重做盲目拟合。
+- **Track 1C（赛后复盘、AI Coach 与评测卫生）**：
+  - 直接从 `cards_gained` 恢复商店购牌记录并封堵 `bought_unscored -> Grade B` 泄漏；将回放告警与 `EXTRA_REST_OPTION_RELICS` 透传至 `_evidence()`；将 Grade C 严格排除出 `decisions_scored`；`_deck_key` 纳入附魔核对；阵亡幕从顶层 `acts` 解析 Boss；对 `what_if` 去重；
+  - 修复 `realtime/post_run_review.py` `--out` 参数处理；为 MCP `review_run` 增加路径与文件体积沙箱；为 `coach` 增加 `AGENT_TOOLS` 工具白名单与 Critic 解析失败闭环（fail-closed `[parse_error]`）；
+  - 在 `review/benchmark_stats.py` 改用按局聚类 Bootstrap（run-level cluster bootstrap），防止同局决策相关性虚缩置信区间。
+- **Track 2（Wave 2 发行门禁与强制真机验收红线）**：
+  - 完成 `0.7.0-alpha.0` / Mod `0.7.0` / `Policy Bundle v15` 全量构建门禁、安装包、payload 审计与 GitHub Actions CI `3/3` 全绿后，任务状态转入 **`待安装与真机验收`**；
+  - **强制实机门禁**：在完成本机安装核对与覆盖全部 6 个角色（含愚者 `FOOL`）及全部 7 类决策的 Steam `v0.115.0` 局内真机回归前，不得继续堆叠下一个未经实机验证的发行版本。
 
 ### 2.9 public-beta 0.113.1 适配边界（TASK-029）
 
