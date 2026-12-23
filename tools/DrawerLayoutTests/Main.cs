@@ -24,6 +24,7 @@ public partial class Main : Control
             await CheckExpandedScrollingAndNarrowRoute();
             await CheckCompactExpandToggleAndReset();
             await CheckConfidenceBaselineAndDynamicHeight();
+            await CheckDetachedOwnerAndNarrowExpandButton();
             await CheckInPlaceBadgeBindingLifecycle();
             await CheckKeyedScreenBadgeLifecycle();
             GD.Print("DRAWER_LAYOUT_PASS");
@@ -449,6 +450,63 @@ public partial class Main : Control
             ContextDrawer.Hide(handle);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
+    }
+
+    private async Task CheckDetachedOwnerAndNarrowExpandButton()
+    {
+        // Detached owner (like NDeckCardSelectScreen.Create / NRestSiteRoom.Create / NEventRoom.Create)
+        // must not throw NRE on GetViewport(), and must place cleanly once TreeEntered fires.
+        GetWindow().Size = new Vector2I(1280, 720);
+        var detached = new Control { Name = "DetachedCreateOwner", Size = new Vector2(1280, 720) };
+        var captions = new[] { "打击", "防御", "痛击" };
+        var handle = ContextDrawer.Show(detached, null, "移除建议", captions);
+        Require(handle.IsValid, "Detached valid owner must still return a live drawer handle");
+        ContextDrawer.Render(
+            handle,
+            captions.Select((c, i) => new ContextDrawerRow(c, 60 - i * 5, i == 0)).ToArray(),
+            AdviceAvailability.Ready
+        );
+        ContextDrawer.Reposition(handle); // Must safely no-op while detached.
+
+        AddChild(detached);
+        await Settle(handle);
+
+        var panel = detached.GetNode<PanelContainer>("STS2GuideContextDrawer");
+        Require(panel.Size.X <= 1280F * 0.30F + 0.5F && panel.Size.X <= 316.5F,
+            $"Deferred TreeEntered drawer width {panel.Size.X} exceeded budget");
+        Require(panel.GetGlobalRect().Position.Y >= 9F && panel.GetGlobalRect().End.Y <= 720F - 9F,
+            "Deferred TreeEntered drawer escaped vertical viewport bounds");
+
+        // Detaching mid-life must make Reposition a safe no-op (no GetViewport() NRE).
+        RemoveChild(detached);
+        ContextDrawer.Reposition(handle);
+        ContextDrawer.Hide(handle);
+        detached.Free();
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        // Narrow viewport with compact expand button must clip text and keep <= 30% width.
+        GetWindow().Size = new Vector2I(640, 300);
+        var all = Enumerable.Range(0, 12)
+            .Select(i => new ContextDrawerRow($"特别长的商店候选名称编号 {i}", 75 - i, i == 0))
+            .ToList();
+        var compact = all.Take(4).ToList();
+        var narrowHandle = ContextDrawer.Show(
+            this,
+            null,
+            "商店建议",
+            compact.Select(r => r.Caption).ToList()
+        );
+        ContextDrawer.Render(narrowHandle, all, AdviceAvailability.Ready, compact);
+        await Settle(narrowHandle);
+
+        var narrowPanel = GetNode<PanelContainer>("STS2GuideContextDrawer");
+        var expandButton = (Button)narrowPanel.FindChild("STS2GuideExpandRowsButton", true, false);
+        Require(expandButton.Visible && expandButton.ClipText,
+            "Expand rows button must enable ClipText for narrow viewports");
+        Require(narrowPanel.Size.X <= 640F * 0.30F + 0.5F,
+            $"Narrow compact drawer width {narrowPanel.Size.X} exceeded 30% viewport budget");
+        ContextDrawer.Hide(narrowHandle);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private async Task CheckInPlaceBadgeBindingLifecycle()

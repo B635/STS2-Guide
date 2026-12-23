@@ -453,7 +453,7 @@ class WindowsGuideController:
             if self.instances.consume_shutdown():
                 self.request_exit()
         except Exception as exc:
-            self._stop_worker()
+            self._stop_worker_safely()
             self._fail_closed("windows_shutdown_api_failed", exc)
             self._publish()
             return self.snapshot()
@@ -467,7 +467,7 @@ class WindowsGuideController:
                 self._recheck_requested = True
                 self.tray.activate()
         except Exception as exc:
-            self._stop_worker()
+            self._stop_worker_safely()
             self._fail_closed("windows_activation_api_failed", exc)
             self._publish()
             return self.snapshot()
@@ -475,7 +475,7 @@ class WindowsGuideController:
         try:
             self._game_running = bool(self.game_detector.is_running())
         except Exception as exc:
-            self._stop_worker()
+            self._stop_worker_safely()
             self._fail_closed("windows_process_api_failed", exc)
             self._publish()
             return self.snapshot()
@@ -510,6 +510,11 @@ class WindowsGuideController:
                 if self._clear_advice_or_fail():
                     self.state = ControllerState.DRAINING
                     self._drain_deadline = self._monotonic() + self.drain_seconds
+                else:
+                    # Never leave an active worker running after entering
+                    # INCOMPATIBLE on advice_clear_failed; otherwise the next
+                    # idle transition could leak a live worker.
+                    self._try_stop_worker()
 
         elif self.state == ControllerState.DRAINING:
             if self._game_running:
@@ -532,8 +537,8 @@ class WindowsGuideController:
                 self._drain_deadline is not None
                 and self._monotonic() >= self._drain_deadline
             ):
-                self._stop_worker()
-                self._become_idle()
+                if self._try_stop_worker():
+                    self._become_idle()
 
         elif self.state in {
             ControllerState.INCOMPATIBLE,
@@ -590,7 +595,7 @@ class WindowsGuideController:
             self._publish()
             return
         try:
-            self.tray.update(self.snapshot())
+            self._publish()
         finally:
             try:
                 self.tray.stop()
@@ -610,6 +615,8 @@ class WindowsGuideController:
             )
             return
         if not result.compatible:
+            if self._worker is not None and not self._try_stop_worker():
+                return
             if not self._clear_advice_or_fail():
                 return
             self._reasons = result.reason_codes or ("incompatible",)
@@ -668,7 +675,31 @@ class WindowsGuideController:
             raise RuntimeError("worker remained alive after stop")
         self._worker = None
 
+    def _try_stop_worker(self) -> bool:
+        """Stop the Worker without crashing the tray loop on timeout/error."""
+        try:
+            self._stop_worker()
+            return True
+        except Exception as exc:
+            LOGGER.exception("Realtime Worker failed to stop within timeout.")
+            self.state = ControllerState.WORKER_FAILED
+            self._reasons = ("worker_stop_timeout",)
+            self._detail = f"{type(exc).__name__}: {exc}"
+            self._drain_deadline = None
+            self._retry_deadline = (
+                self._monotonic() + self.worker_retry_seconds
+            )
+            return False
+
+    def _stop_worker_safely(self) -> None:
+        try:
+            self._stop_worker()
+        except Exception:
+            LOGGER.exception("Realtime Worker cleanup failed during error transition.")
+
     def _become_idle(self) -> None:
+        if self._worker is not None and not self._try_stop_worker():
+            return
         if not self._clear_advice_or_fail():
             return
         self.state = ControllerState.IDLE
@@ -706,7 +737,10 @@ class WindowsGuideController:
         return True
 
     def _publish(self) -> None:
-        self.tray.update(self.snapshot())
+        try:
+            self.tray.update(self.snapshot())
+        except Exception:
+            LOGGER.exception("Tray status publication failed; keeping controller loop alive.")
 
     def _release_primary(self) -> None:
         if not self._primary:

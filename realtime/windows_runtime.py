@@ -42,9 +42,11 @@ class KernelApi(Protocol):
 
 
 class CtypesKernelApi:
-    """ctypes adapter for the five kernel operations the controller needs."""
+    """ctypes adapter for the kernel operations the controller needs."""
 
+    ERROR_FILE_NOT_FOUND = 2
     ERROR_ALREADY_EXISTS = 183
+    SYNCHRONIZE = 0x00100000
     WAIT_OBJECT_0 = 0
     WAIT_TIMEOUT = 258
 
@@ -62,6 +64,12 @@ class CtypesKernelApi:
                 wintypes.LPCWSTR,
             )
             kernel32.CreateMutexW.restype = wintypes.HANDLE
+            kernel32.OpenMutexW.argtypes = (
+                wintypes.DWORD,
+                wintypes.BOOL,
+                wintypes.LPCWSTR,
+            )
+            kernel32.OpenMutexW.restype = wintypes.HANDLE
             kernel32.CreateEventW.argtypes = (
                 wintypes.LPVOID,
                 wintypes.BOOL,
@@ -96,6 +104,16 @@ class CtypesKernelApi:
         if not handle:
             raise self._last_error("CreateMutexW")
         return handle, error == self.ERROR_ALREADY_EXISTS
+
+    def open_mutex(self, name: str) -> object | None:
+        self._ctypes.set_last_error(0)
+        handle = self._kernel32.OpenMutexW(self.SYNCHRONIZE, False, name)
+        error = int(self._ctypes.get_last_error())
+        if not handle:
+            if error == self.ERROR_FILE_NOT_FOUND:
+                return None
+            raise self._last_error("OpenMutexW")
+        return handle
 
     def create_event(self, name: str) -> object:
         # Auto-reset is intentional: one activation wakes one primary poll.
@@ -190,7 +208,7 @@ class NamedInstanceCoordinator:
         return self._api.event_is_signaled(self._shutdown_event)
 
     def request_existing_shutdown(self) -> bool:
-        """Signal the primary controller without taking over its mutex."""
+        """Signal the primary controller without creating or taking over its mutex."""
 
         if (
             self._mutex is not None
@@ -198,10 +216,16 @@ class NamedInstanceCoordinator:
             or self._shutdown_event is not None
         ):
             raise RuntimeError("instance coordinator is already in use")
-        mutex, already_exists = self._api.create_mutex(self.mutex_name)
-        if not already_exists:
-            self._api.close_handle(mutex)
-            return False
+        open_mutex = getattr(self._api, "open_mutex", None)
+        if callable(open_mutex):
+            mutex = open_mutex(self.mutex_name)
+            if not mutex:
+                return False
+        else:
+            mutex, already_exists = self._api.create_mutex(self.mutex_name)
+            if not already_exists:
+                self._api.close_handle(mutex)
+                return False
         shutdown = None
         try:
             shutdown = self._api.create_event(self.shutdown_event_name)

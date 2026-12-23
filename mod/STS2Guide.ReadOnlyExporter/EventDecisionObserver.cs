@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
@@ -147,6 +148,29 @@ internal static class EventDecisionObserver
             Sessions.Clear();
             Bindings.Clear();
             StateEventWriter.ClearUnconsumedDecisionParentAtBoundary();
+        }
+    }
+
+    internal static void OnCombatStarted()
+    {
+        lock (Gate)
+        {
+            foreach (var session in Sessions.Values)
+            {
+                GenericAdviceController.Hide(session.Owner);
+            }
+            Sessions.Clear();
+            Bindings.Clear();
+            StateEventWriter.ClearUnconsumedDecisionParentAtBoundary();
+        }
+    }
+
+    internal static void ClearSessions()
+    {
+        lock (Gate)
+        {
+            Sessions.Clear();
+            Bindings.Clear();
         }
     }
 
@@ -564,5 +588,19 @@ internal static class EventRoomExitedObservationPatch
         => ObserverSafety.Run(
             "event.exit_tree",
             () => EventDecisionObserver.OnExited(__instance)
+        );
+}
+
+[HarmonyPatch(
+    typeof(Player),
+    nameof(Player.PopulateCombatState)
+)]
+internal static class EventCombatBoundaryObservationPatch
+{
+    [HarmonyPostfix]
+    private static void Postfix()
+        => ObserverSafety.Run(
+            "event.combat_started",
+            EventDecisionObserver.OnCombatStarted
         );
 }

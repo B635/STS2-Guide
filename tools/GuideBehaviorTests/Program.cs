@@ -8,6 +8,7 @@ var directory = Path.GetFullPath(args[0]);
 AdviceAvailabilityTests.Run();
 AdviceReasonTests.Run();
 BackendLivenessTests.Run();
+ChildExpectationValidatorTests.Run();
 GenericAdviceRowsTests.Run();
 InPlaceBadgeLayoutTests.Run();
 MerchantEntryIdentityTests.Run();

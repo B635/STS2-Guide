@@ -241,6 +241,15 @@ internal static class CardRewardAdvicePanel
                 return;
             }
             ContextDrawer.Reposition(_drawerHandle);
+            if (!LiveHoldersMatchPending())
+            {
+                _lastWriteTicks = 0;
+                if (!TrySyncRerolledPending())
+                {
+                    Invalidate();
+                    return;
+                }
+            }
             var backendStatus = Backend.Read(ProjectSettings.GlobalizePath(
                 "user://STS2Guide/runtime-status.json"), StateEvent.ReleaseFingerprint);
             if (backendStatus != AdviceAvailability.Ready)
@@ -271,7 +280,14 @@ internal static class CardRewardAdvicePanel
             }
             if (writeTicks == _lastWriteTicks)
             {
-                SyncBadges();
+                if (_lastRows is not null && !SyncBadges())
+                {
+                    _lastWriteTicks = 0;
+                    if (!TrySyncRerolledPending())
+                    {
+                        Invalidate();
+                    }
+                }
                 return;
             }
             try
@@ -577,13 +593,61 @@ internal static class CardRewardAdvicePanel
         return holders;
     }
 
-    private static void SyncBadges()
+    private static bool LiveHoldersMatchPending()
+    {
+        if (_screen is null || _pending is null || !InPlaceBadgeBinding.IsLive(_screen))
+        {
+            return false;
+        }
+        var pending = _pending;
+        var live = CollectCardHolders(_screen, pending.Options.Count, requireInTree: true);
+        return InPlaceBadgeBinding.CanAttach(
+            _cardHolders,
+            live,
+            pending.Options.Count,
+            pending.Options.Count,
+            InPlaceBadgeBinding.IsLive,
+            (holder, index) => HolderShowsOption(holder, pending.Options[index], index));
+    }
+
+    private static bool TrySyncRerolledPending()
+    {
+        if (_screen is null || _pending is null || !GodotObject.IsInstanceValid(_screen))
+        {
+            return false;
+        }
+        var latest = StateEventWriter.GetPendingDecision();
+        if (latest is null
+            || latest.EventType != "card_reward"
+            || latest.Options.Count == 0
+            || latest.EventId == _pending.EventId
+            || !PendingMatchesScreen(_screen, latest, out var captions)
+            || !StateEventWriter.BindCardRewardScreen(_screen, latest.DecisionId))
+        {
+            return false;
+        }
+        _pending = latest;
+        _cardHolders = CollectVerifiedCardHolders(
+            _screen,
+            _pending.Options,
+            requireInTree: false
+        );
+        if (_pending.CanSkip)
+        {
+            captions.Add("跳过");
+        }
+        _captions = captions;
+        Invalidate();
+        return true;
+    }
+
+    private static bool SyncBadges()
     {
         if (_screen is null || _pending is null || _lastRows is null
             || !InPlaceBadgeBinding.IsLive(_screen))
         {
             Badges.Clear();
-            return;
+            return false;
         }
         // Re-verify the bound holders on every refresh: same-count candidate
         // replacement, reroll, reorder or a freed/detached holder must clear
@@ -599,7 +663,7 @@ internal static class CardRewardAdvicePanel
             (holder, index) => HolderShowsOption(holder, pending.Options[index], index)))
         {
             Badges.Clear();
-            return;
+            return false;
         }
         var targets = new List<InPlaceBadgeTarget>(_cardHolders.Count);
         for (var index = 0; index < _cardHolders.Count; index++)
@@ -615,6 +679,7 @@ internal static class CardRewardAdvicePanel
             ));
         }
         Badges.Sync(_screen, targets);
+        return true;
     }
 
     private static bool HolderShowsOption(

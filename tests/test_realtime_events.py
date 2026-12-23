@@ -976,12 +976,9 @@ class RealtimeEventTests(unittest.TestCase):
             encoding="utf-8",
         )
         original_unlink = Path.unlink
-        failed = False
 
-        def fail_visible_advice_once(path, *args, **kwargs):
-            nonlocal failed
-            if path == output_path and not failed:
-                failed = True
+        def fail_visible_advice(path, *args, **kwargs):
+            if path == output_path:
                 raise PermissionError("advice locked")
             return original_unlink(path, *args, **kwargs)
 
@@ -989,7 +986,7 @@ class RealtimeEventTests(unittest.TestCase):
             Path,
             "unlink",
             autospec=True,
-            side_effect=fail_visible_advice_once,
+            side_effect=fail_visible_advice,
         ):
             with self.assertRaises(PermissionError):
                 bridge.run_once()
@@ -2480,6 +2477,121 @@ class RealtimeEventTests(unittest.TestCase):
             with patch("os.replace", side_effect=PermissionError("locked")):
                 with self.assertRaises(PermissionError):
                     _atomic_write_json(dest, {"k": "v"})
+
+    def test_spool_orders_same_run_by_sequence_despite_ntp_clock_rollback(self):
+        exchange_dir = Path(self.tempdir.name) / "exchange-ntp-rollback"
+        events_dir = exchange_dir / "events"
+        events_dir.mkdir(parents=True)
+        bridge = GameStateFileBridge(
+            self.processor,
+            input_path=exchange_dir / "state-event.json",
+            output_path=exchange_dir / "advice-event.json",
+        )
+        seq1 = _v5_decision_payload(sequence=1)
+        seq1["emitted_at"] = "2026-07-02T08:00:05.000001+00:00"
+        seq2 = _v5_decision_payload(
+            sequence=2,
+            event_type="decision_closed",
+            outcome={"kind": "skipped"},
+        )
+        seq2["event_id"] = "test-run:2"
+        seq2["parent_event_id"] = "test-run:1"
+        # Simulate NTP stepping the wall clock backwards by 500 ms on seq 2,
+        # plus lexicographically earlier filename to make sure sequence wins.
+        seq2["emitted_at"] = "2026-07-02T08:00:04.500000+00:00"
+        (events_dir / "zz-seq1.json").write_text(
+            json.dumps(seq1, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (events_dir / "aa-seq2.json").write_text(
+            json.dumps(seq2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        first = bridge.run_once()
+        second = bridge.run_once()
+        self.assertEqual(first["event_id"], "test-run:1")
+        self.assertEqual(first["status"], "processed")
+        self.assertEqual(second["event_id"], "test-run:2")
+        self.assertEqual(second["status"], "outcome_recorded")
+
+    def test_transient_permission_error_retries_read_and_checkpoint_load(self):
+        # Populate a valid checkpoint first.
+        self.processor.process(
+            GameStateEvent.model_validate(_v5_decision_payload(sequence=1))
+        )
+        original_read_text = Path.read_text
+        attempts = {"count": 0}
+
+        def flaky_read(path, *args, **kwargs):
+            if path == self.checkpoint_path and attempts["count"] < 2:
+                attempts["count"] += 1
+                raise PermissionError("transient lock")
+            return original_read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", autospec=True, side_effect=flaky_read):
+            loaded = self.checkpoint.load()
+
+        self.assertEqual(attempts["count"], 2)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["run_id"], "test-run")
+        self.assertTrue(self.checkpoint_path.exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Win32 kernel32")
+    def test_pid_is_alive_handles_access_denied_and_exit_code_64bit_safe(self):
+        import ctypes
+        from realtime.host import _pid_is_alive
+
+        class FakeFunc:
+            def __init__(self, impl):
+                self.impl = impl
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.impl(*args)
+
+        class FakeKernel32:
+            def __init__(self, *, handle, last_error, exit_code):
+                self._handle = handle
+                self._last_error = last_error
+                self._exit_code = exit_code
+                self.closed = []
+                self.OpenProcess = FakeFunc(self._open)
+                self.GetExitCodeProcess = FakeFunc(self._exit)
+                self.CloseHandle = FakeFunc(self._close)
+
+            def _open(self, _access, _inherit, _pid):
+                ctypes.set_last_error(self._last_error)
+                return self._handle
+
+            def _exit(self, _handle, out_ptr):
+                out_ptr._obj.value = self._exit_code
+                return 1
+
+            def _close(self, handle):
+                self.closed.append(handle)
+                return 1
+
+        # 1. ERROR_ACCESS_DENIED (5) must be treated as ALIVE (never stale).
+        denied = FakeKernel32(handle=None, last_error=5, exit_code=0)
+        with patch("ctypes.WinDLL", return_value=denied):
+            self.assertTrue(_pid_is_alive(4242))
+        self.assertIs(denied.OpenProcess.restype, ctypes.c_void_p)
+        self.assertEqual(denied.closed, [])
+
+        # 2. Valid 64-bit handle with STILL_ACTIVE (259) is ALIVE and closed.
+        high_handle = (1 << 35) + 123
+        active = FakeKernel32(handle=high_handle, last_error=0, exit_code=259)
+        with patch("ctypes.WinDLL", return_value=active):
+            self.assertTrue(_pid_is_alive(4242))
+        self.assertEqual(active.closed, [high_handle])
+
+        # 3. Valid handle whose exit code is 0 (exited) is DEAD and closed.
+        exited = FakeKernel32(handle=high_handle, last_error=0, exit_code=0)
+        with patch("ctypes.WinDLL", return_value=exited):
+            self.assertFalse(_pid_is_alive(4242))
+        self.assertEqual(exited.closed, [high_handle])
 
 
 if __name__ == "__main__":

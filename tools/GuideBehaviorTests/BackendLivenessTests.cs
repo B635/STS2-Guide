@@ -47,6 +47,14 @@ internal static class BackendLivenessTests
             Expect(10.6, AdviceAvailability.Waiting);
             Publish(5);
             Expect(10.7, AdviceAvailability.Ready);
+            using (var sharedHandle = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.ReadWrite | FileShare.Delete))
+            {
+                Expect(10.75, AdviceAvailability.Ready);
+            }
             Publish(6, release: new string('d', 64));
             Expect(10.8, AdviceAvailability.Unavailable);
             File.WriteAllText(path, "{broken");

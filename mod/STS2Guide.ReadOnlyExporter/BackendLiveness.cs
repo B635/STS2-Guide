@@ -26,7 +26,7 @@ internal sealed class BackendLiveness
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = JsonDocument.Parse(SharedFileIo.ReadAllText(path));
             var root = document.RootElement;
             var names = root.EnumerateObject().Select(property => property.Name).ToArray();
             string[] expected = ["schema_version", "session_id", "heartbeat_sequence", "release_fingerprint",

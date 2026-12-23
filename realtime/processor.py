@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -42,6 +43,9 @@ from realtime.compatibility import (
 from realtime.protocol import DeckEditTargets, EventType, GameStateEvent
 from realtime.session import TransientSessionStore
 from storage.relational import RelationalRepository
+
+
+LOGGER = logging.getLogger("sts2-guide")
 
 
 class RealtimeEventValidationError(ValueError):
@@ -945,6 +949,41 @@ class RealtimeEventProcessor:
                 "closed decision cannot be reopened"
             )
         recommendation, verified_parent = self._evaluate_request(request)
+        active = self.lifecycle.active(request.world.run_id)
+        if (
+            active is not None
+            and active.decision_id != request.decision_id
+            and verified_parent is None
+            and request.constraints.get("decision_parent") is None
+            and request.world.sequence > active.sequence
+        ):
+            # If the game exited abnormally (e.g., Alt+F4 or crash) mid-decision
+            # without emitting RunManager.CleanUp -> decision_closed, an orphaned
+            # active decision remains in lifecycle/checkpoint state. Auto-close
+            # that orphan before opening the new non-child decision instead of
+            # permanently deadlocking the rest of the run.
+            LOGGER.warning(
+                "Auto-closing orphaned active decision %s (sequence %d) for "
+                "run %s before opening new decision %s (sequence %d).",
+                active.decision_id,
+                active.sequence,
+                request.world.run_id,
+                request.decision_id,
+                request.world.sequence,
+            )
+            if request.world.sequence > active.sequence + 1:
+                self.lifecycle.close(
+                    run_id=request.world.run_id,
+                    decision_id=active.decision_id,
+                    decision_type=active.decision_type,
+                    sequence=active.sequence + 1,
+                    outcome="interrupted",
+                    parent_event_id=active.observation_event_id,
+                )
+            else:
+                self.lifecycle.end_run(request.world.run_id)
+            self._active_child_bindings.pop(request.world.run_id, None)
+            self._closed_child_expectations.pop(request.world.run_id, None)
         transition = self.lifecycle.open(
             request,
             observation_event_id=event.event_id,

@@ -106,6 +106,32 @@ internal static class MerchantObserver
         }
     }
 
+    internal static void TryRestoreIfOpen()
+    {
+        lock (Gate)
+        {
+            var owner = _owner;
+            if (owner is null
+                || !GodotObject.IsInstanceValid(owner)
+                || !owner.IsInsideTree()
+                || !owner.IsOpen
+                || owner.Inventory is null)
+            {
+                return;
+            }
+            TryObserve(owner);
+        }
+    }
+
+    internal static void ClearSessions()
+    {
+        lock (Gate)
+        {
+            Sessions.Clear();
+            _owner = null;
+        }
+    }
+
     internal static IReadOnlyList<InPlaceBadgeTarget> ResolveBadges(
         NMerchantInventory owner,
         string decisionId,

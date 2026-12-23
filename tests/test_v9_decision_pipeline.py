@@ -866,6 +866,152 @@ class V9DecisionPipelineTests(unittest.TestCase):
         close = self._close_parent(processor, rest, rest_candidate_id)
         self.assertIsNone(close["child_expectation"])
 
+    def test_mid_decision_crash_reload_auto_closes_orphan_and_prevents_deadlock(self):
+        _, _, merchant_candidates, _ = self._cases()[0]
+        _, _, rest_candidates, _ = self._cases()[1]
+        _, _, deck_candidates, valid_parent = self._cases()[-1]
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            checkpoint = ActiveRunCheckpointStore(
+                Path(tempdir) / "active-run.json"
+            )
+            run_id = "pipeline-alt-f4-crash"
+
+            # 1. Open merchant decision at seq=1, then simulate Alt+F4 crash
+            # (no decision_closed emitted; active-run.json keeps current_decision).
+            first = RealtimeEventProcessor(
+                self.repository,
+                sessions=TransientSessionStore(),
+                checkpoint=checkpoint,
+            )
+            merchant = self._event(
+                "merchant",
+                copy.deepcopy(merchant_candidates),
+                run_id=run_id,
+                sequence=1,
+                decision_id=f"{run_id}:merchant:orphaned",
+            )
+            opened = first.process(merchant)
+            self.assertEqual(opened["decision_phase"], "opened")
+            self.assertEqual(
+                checkpoint.load()["current_decision"]["decision_id"],
+                f"{run_id}:merchant:orphaned",
+            )
+
+            # 2. Reload fresh processor from checkpoint (hydrates active orphan).
+            restarted = RealtimeEventProcessor(
+                self.repository,
+                sessions=TransientSessionStore(),
+                checkpoint=checkpoint,
+            )
+            self.assertEqual(
+                restarted.lifecycle.active(run_id).decision_id,
+                f"{run_id}:merchant:orphaned",
+            )
+
+            # Same-decision update must still work as UPDATED.
+            merchant_update = self._event(
+                "merchant",
+                copy.deepcopy(merchant_candidates),
+                run_id=run_id,
+                sequence=2,
+                decision_id=f"{run_id}:merchant:orphaned",
+            )
+            updated = restarted.process(merchant_update)
+            self.assertEqual(updated["decision_phase"], "updated")
+
+            # Stale sequence for a different decision must still be rejected.
+            stale = self._event(
+                "rest_site",
+                copy.deepcopy(rest_candidates),
+                run_id=run_id,
+                sequence=2,
+                decision_id=f"{run_id}:rest:stale",
+            )
+            with self.assertRaisesRegex(ValueError, "Stale event"):
+                restarted.process(stale)
+
+            # 3. After reload, a new non-child observation arrives at seq=3
+            # (active.sequence + 1) with a new decision_id: must auto-close the
+            # orphan and open cleanly instead of deadlocking the run.
+            rest = self._event(
+                "rest_site",
+                copy.deepcopy(rest_candidates),
+                run_id=run_id,
+                sequence=3,
+                decision_id=f"{run_id}:rest:recovered",
+            )
+            with self.assertLogs("sts2-guide", level="WARNING") as captured:
+                recovered = restarted.process(rest)
+            self.assertEqual(recovered["status"], "processed")
+            self.assertEqual(recovered["decision_phase"], "opened")
+            self.assertEqual(
+                recovered["decision_id"],
+                f"{run_id}:rest:recovered",
+            )
+            self.assertEqual(
+                checkpoint.load()["current_decision"]["decision_id"],
+                f"{run_id}:rest:recovered",
+            )
+            self.assertTrue(
+                any("orphaned active decision" in msg for msg in captured.output)
+            )
+
+            # 4. Also verify gap > 1 (seq=5 after seq=3) auto-closes cleanly.
+            next_merchant = self._event(
+                "merchant",
+                copy.deepcopy(merchant_candidates),
+                run_id=run_id,
+                sequence=5,
+                decision_id=f"{run_id}:merchant:gap-recovered",
+            )
+            gap_result = restarted.process(next_merchant)
+            self.assertEqual(gap_result["status"], "processed")
+            self.assertEqual(gap_result["decision_phase"], "opened")
+
+        # 5. Mid-child-decision crash (deck_edit active) followed by reload and
+        # a new non-child decision must also recover cleanly.
+        with tempfile.TemporaryDirectory() as tempdir:
+            checkpoint = ActiveRunCheckpointStore(
+                Path(tempdir) / "active-child-crash.json"
+            )
+            child_run_id = "pipeline-child-crash"
+            child_parent = copy.deepcopy(valid_parent)
+            child_parent["decision_id"] = f"{child_run_id}:rest:parent"
+            child = self._event(
+                "deck_edit",
+                copy.deepcopy(deck_candidates),
+                parent=child_parent,
+                run_id=child_run_id,
+                sequence=3,
+                decision_id=f"{child_run_id}:deck_edit:orphaned",
+            )
+            first = RealtimeEventProcessor(
+                self.repository,
+                sessions=TransientSessionStore(),
+                checkpoint=checkpoint,
+            )
+            self._prime_parent(first, child)
+            first.process(child)
+
+            restarted = RealtimeEventProcessor(
+                self.repository,
+                sessions=TransientSessionStore(),
+                checkpoint=checkpoint,
+            )
+            self.assertIn(child_run_id, restarted._active_child_bindings)
+            after_crash = self._event(
+                "rest_site",
+                copy.deepcopy(rest_candidates),
+                run_id=child_run_id,
+                sequence=4,
+                decision_id=f"{child_run_id}:rest:after-child-crash",
+            )
+            result = restarted.process(after_crash)
+            self.assertEqual(result["status"], "processed")
+            self.assertEqual(result["decision_phase"], "opened")
+            self.assertNotIn(child_run_id, restarted._active_child_bindings)
+
 
 if __name__ == "__main__":
     unittest.main()

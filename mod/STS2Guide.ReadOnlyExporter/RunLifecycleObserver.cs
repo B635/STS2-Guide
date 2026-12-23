@@ -15,6 +15,11 @@ internal static class RunObservationClosedPatch
         ObserverSafety.Run("run.observation_closed", StateEventWriter.EmitRunObservationClosed);
         ObserverSafety.Run("run.card_hide", () => CardRewardAdvicePanel.Hide());
         ObserverSafety.Run("run.route_hide", () => RouteAdviceController.Hide());
+        ObserverSafety.Run("run.generic_hide", () => GenericAdviceController.Hide());
+        ObserverSafety.Run("run.merchant_clear", MerchantObserver.ClearSessions);
+        ObserverSafety.Run("run.deck_edit_clear", DeckEditObserver.ClearSessions);
+        ObserverSafety.Run("run.event_clear", EventDecisionObserver.ClearSessions);
+        ObserverSafety.Run("run.state_clear", RunStateReader.Clear);
     }
 }
 

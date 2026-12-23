@@ -14,7 +14,7 @@ internal static class DeckEditTargetReader
         {
             return Build(player.Deck.Cards.Select(card => (
                 Card: StableIds.FromType(card.GetType(), "Model", "Card"),
-                Upgrades: card.CurrentUpgradeLevel,
+                Upgrades: Math.Clamp(card.CurrentUpgradeLevel, 0, 9),
                 Eligible: operation == "upgrade" ? card.IsUpgradable : card.IsRemovable
             )), operation);
         }

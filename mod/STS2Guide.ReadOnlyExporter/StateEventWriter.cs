@@ -219,6 +219,9 @@ internal static class StateEventWriter
             ))
             {
                 _runTransitionPending = true;
+                // Do not let a provisional run launch inherit a stale Player
+                // reference from the previous or ended run.
+                RunStateReader.Clear();
                 Log.Info(
                     "[STS2-Guide] Run launch identity remains provisional "
                     + "until the current RunState seed is available; "
@@ -316,7 +319,7 @@ internal static class StateEventWriter
             try
             {
                 using var document = JsonDocument.Parse(
-                    File.ReadAllText(checkpointPath)
+                    SharedFileIo.ReadAllText(checkpointPath)
                 );
                 var root = document.RootElement;
                 if (!root.TryGetProperty(
@@ -1478,7 +1481,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(checkpointPath)
+                SharedFileIo.ReadAllText(checkpointPath)
             );
             var root = document.RootElement;
             if (!root.TryGetProperty(
@@ -1543,8 +1546,7 @@ internal static class StateEventWriter
                     "child_expectation",
                     out var expectation
                 )
-                || expectation.ValueKind != JsonValueKind.Object
-                || expectation.EnumerateObject().Count() != 7
+                || !ChildExpectationValidator.HasValidKeySet(expectation)
                 || !StringPropertyEquals(
                     expectation,
                     "parent_decision_id",
@@ -1904,11 +1906,7 @@ internal static class StateEventWriter
     }
 
     private static void WriteAtomically(string path, string json)
-    {
-        var temporaryPath = $"{path}.tmp";
-        File.WriteAllText(temporaryPath, json);
-        File.Move(temporaryPath, path, true);
-    }
+        => SharedFileIo.WriteAllTextAtomically(path, json);
 
     private static bool EnsureStableRunIdentity(RunStateSnapshot state)
     {
@@ -2127,7 +2125,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(checkpointPath)
+                SharedFileIo.ReadAllText(checkpointPath)
             );
             var root = document.RootElement;
             if (!root.TryGetProperty(
@@ -2278,7 +2276,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(path)
+                SharedFileIo.ReadAllText(path)
             );
             var root = document.RootElement;
             if (!StringPropertyEquals(root, "run_id", _runId)
@@ -2371,7 +2369,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(path)
+                SharedFileIo.ReadAllText(path)
             );
             TryAddRouteDecisionPayload(
                 document.RootElement,
@@ -2522,7 +2520,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(checkpointPath)
+                SharedFileIo.ReadAllText(checkpointPath)
             );
             var root = document.RootElement;
             if (!StringPropertyEquals(root, "run_id", _runId)
@@ -3009,7 +3007,7 @@ internal static class StateEventWriter
             try
             {
                 using var document = JsonDocument.Parse(
-                    File.ReadAllText(path)
+                    SharedFileIo.ReadAllText(path)
                 );
                 var root = document.RootElement;
                 if (!StringPropertyEquals(root, "run_id", _runId)
@@ -3169,7 +3167,7 @@ internal static class StateEventWriter
         try
         {
             using var document = JsonDocument.Parse(
-                File.ReadAllText(path)
+                SharedFileIo.ReadAllText(path)
             );
             var root = document.RootElement;
             if (!root.TryGetProperty("run_id", out var storedRunId)

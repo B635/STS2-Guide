@@ -129,6 +129,7 @@ internal static class RouteAdviceController
         {
             if (_screen is null || _pending is null
                 || !GodotObject.IsInstanceValid(_screen)
+                || !_screen.IsInsideTree()
                 || !ContextDrawer.IsVisible(_drawer))
             {
                 HideInternal();

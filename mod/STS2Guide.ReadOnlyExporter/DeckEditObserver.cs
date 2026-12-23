@@ -88,7 +88,7 @@ internal static class DeckEditObserver
             {
                 var card = cards[index];
                 var cardId = ReadCardId(card);
-                var upgrades = card.CurrentUpgradeLevel;
+                var upgrades = Math.Clamp(card.CurrentUpgradeLevel, 0, 9);
                 var candidateId =
                     $"{operation}:{index}:{cardId}:"
                     + upgrades;
@@ -145,6 +145,7 @@ internal static class DeckEditObserver
             Sessions[owner] = new DeckEditSession(
                 pending.DecisionId,
                 operation,
+                parent.SourceType,
                 byCard
             );
             GenericAdviceController.Show(
@@ -164,6 +165,13 @@ internal static class DeckEditObserver
         NCardGridSelectionScreen owner,
         Task<IEnumerable<CardModel>> selection)
     {
+        lock (Gate)
+        {
+            if (Sessions.TryGetValue(owner, out var session))
+            {
+                session.SelectionTask = selection;
+            }
+        }
         _ = ObserveSelectionAsync(
             owner,
             selection
@@ -201,36 +209,135 @@ internal static class DeckEditObserver
         NCardGridSelectionScreen owner,
         IReadOnlyList<CardModel>? selected)
     {
+        var shouldRestoreMerchant = false;
         lock (Gate)
         {
             if (!Sessions.TryGetValue(owner, out var session))
             {
                 return;
             }
-            if (selected?.Count == 1
-                && session.Candidates.TryGetValue(
-                    selected[0],
-                    out var identity
-                ))
-            {
-                StateEventWriter.EmitGenericSelected(owner, identity.CandidateId);
-            }
-            else
-            {
-                StateEventWriter.EmitGenericOwnerClosed(owner);
-            }
-            GenericAdviceController.Hide(owner);
-            Sessions.Remove(owner);
+            shouldRestoreMerchant = CompleteSelectionLocked(
+                owner,
+                session,
+                selected
+            );
         }
+        if (shouldRestoreMerchant)
+        {
+            MerchantObserver.TryRestoreIfOpen();
+        }
+    }
+
+    private static bool CompleteSelectionLocked(
+        NCardGridSelectionScreen owner,
+        DeckEditSession session,
+        IReadOnlyList<CardModel>? selected)
+    {
+        var wasCancelled = false;
+        if (selected?.Count == 1
+            && session.Candidates.TryGetValue(
+                selected[0],
+                out var identity
+            ))
+        {
+            StateEventWriter.EmitGenericSelected(owner, identity.CandidateId);
+        }
+        else
+        {
+            StateEventWriter.EmitGenericOwnerClosed(owner);
+            wasCancelled = true;
+        }
+        GenericAdviceController.Hide(owner);
+        Sessions.Remove(owner);
+        return wasCancelled
+            && string.Equals(
+                session.ParentSourceType,
+                "merchant",
+                StringComparison.Ordinal
+            );
     }
 
     internal static void OnExited(NCardGridSelectionScreen owner)
     {
         lock (Gate)
         {
-            StateEventWriter.EmitGenericOwnerClosed(owner);
+            // Hide the deck-edit drawer immediately, but defer closing and
+            // removing the session so a deferred CompleteSelection can still
+            // commit the player's actual choice when _ExitTree runs first.
             GenericAdviceController.Hide(owner);
-            Sessions.Remove(owner);
+            if (!Sessions.ContainsKey(owner))
+            {
+                return;
+            }
+        }
+        ScheduleExitClose(owner);
+    }
+
+    private static void ScheduleExitClose(NCardGridSelectionScreen owner)
+        => Callable.From(() => ObserverSafety.Run(
+            "deck_edit.deferred_exit_close",
+            () => CompleteExitClose(owner)
+        )).CallDeferred();
+
+    private static void CompleteExitClose(NCardGridSelectionScreen owner)
+    {
+        var shouldReschedule = false;
+        var shouldRestoreMerchant = false;
+        lock (Gate)
+        {
+            if (!Sessions.TryGetValue(owner, out var session))
+            {
+                return;
+            }
+            var task = session.SelectionTask;
+            if (task is { IsCompletedSuccessfully: true })
+            {
+                IReadOnlyList<CardModel>? selected = null;
+                try
+                {
+                    selected = task.Result is { } cards ? cards.ToList() : null;
+                }
+                catch
+                {
+                    selected = null;
+                }
+                shouldRestoreMerchant = CompleteSelectionLocked(
+                    owner,
+                    session,
+                    selected
+                );
+            }
+            else if (task is { IsCompleted: false }
+                && session.ExitDeferralsRemaining > 0)
+            {
+                session.ExitDeferralsRemaining--;
+                shouldReschedule = true;
+            }
+            else
+            {
+                shouldRestoreMerchant = CompleteSelectionLocked(
+                    owner,
+                    session,
+                    null
+                );
+            }
+        }
+        if (shouldReschedule)
+        {
+            ScheduleExitClose(owner);
+            return;
+        }
+        if (shouldRestoreMerchant)
+        {
+            MerchantObserver.TryRestoreIfOpen();
+        }
+    }
+
+    internal static void ClearSessions()
+    {
+        lock (Gate)
+        {
+            Sessions.Clear();
         }
     }
 
@@ -315,7 +422,7 @@ internal static class DeckEditObserver
         try
         {
             return ReadCardId(card) == expected.CardId
-                && card.CurrentUpgradeLevel == expected.Upgrades
+                && Math.Clamp(card.CurrentUpgradeLevel, 0, 9) == expected.Upgrades
                 && IsCardEligible(card, operation) == expected.Eligible;
         }
         catch
@@ -366,11 +473,19 @@ internal static class DeckEditObserver
         bool Eligible
     );
 
-    private sealed record DeckEditSession(
-        string DecisionId,
-        string Operation,
-        Dictionary<CardModel, DeckEditCardIdentity> Candidates
-    );
+    private sealed class DeckEditSession(
+        string decisionId,
+        string operation,
+        string parentSourceType,
+        Dictionary<CardModel, DeckEditCardIdentity> candidates)
+    {
+        internal string DecisionId { get; } = decisionId;
+        internal string Operation { get; } = operation;
+        internal string ParentSourceType { get; } = parentSourceType;
+        internal Dictionary<CardModel, DeckEditCardIdentity> Candidates { get; } = candidates;
+        internal Task<IEnumerable<CardModel>>? SelectionTask { get; set; }
+        internal int ExitDeferralsRemaining { get; set; } = 2;
+    }
 }
 
 [HarmonyPatch(

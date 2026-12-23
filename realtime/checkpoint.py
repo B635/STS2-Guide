@@ -97,20 +97,62 @@ def can_supersede_checkpoint(checkpoint: Dict, event: Dict) -> bool:
         return False
 
 
+def _is_transient_io_error(exc: OSError) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "winerror", None) in (5, 32, 33)
+
+
+def _retry_transient_io(
+    operation,
+    *,
+    attempts: int = 5,
+    base_delay: float = 0.02,
+    timeout: float = 0.5,
+):
+    deadline = time.monotonic() + timeout
+    last_exc: Optional[OSError] = None
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except OSError as exc:
+            if not _is_transient_io_error(exc):
+                raise
+            last_exc = exc
+            if attempt + 1 >= attempts or time.monotonic() >= deadline:
+                break
+            time.sleep(base_delay * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _read_text_with_retry(path: Path) -> str:
+    return _retry_transient_io(lambda: path.read_text(encoding="utf-8"))
+
+
+def _unlink_with_retry(path: Path) -> None:
+    _retry_transient_io(lambda: path.unlink(missing_ok=True))
+
+
 def _atomic_write_json(path: Path, payload: Dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    _retry_transient_io(
+        lambda: temporary.write_text(serialized, encoding="utf-8"),
+        attempts=5,
+        base_delay=0.02,
+        timeout=0.5,
     )
     deadline = time.monotonic() + 1.0
-    last_exc: Optional[PermissionError] = None
+    last_exc: Optional[OSError] = None
     for attempt in range(5):
         try:
             os.replace(temporary, path)
             return
-        except PermissionError as exc:
+        except OSError as exc:
+            if not _is_transient_io_error(exc):
+                raise
             last_exc = exc
             if time.monotonic() >= deadline:
                 break
@@ -131,7 +173,7 @@ class ActiveRunCheckpointStore:
             if not self.path.exists():
                 return None
             try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
+                payload = json.loads(_read_text_with_retry(self.path))
             except (OSError, json.JSONDecodeError):
                 self._discard_invalid_locked("unreadable")
                 return None
@@ -163,10 +205,17 @@ class ActiveRunCheckpointStore:
             "route mode defaults to balanced.",
             reason_code,
         )
-        self.path.unlink(missing_ok=True)
-        self.path.with_name(f"{self.path.name}.tmp").unlink(
-            missing_ok=True
-        )
+        for target in (
+            self.path,
+            self.path.with_name(f"{self.path.name}.tmp"),
+        ):
+            try:
+                _unlink_with_retry(target)
+            except OSError:
+                LOGGER.warning(
+                    "Could not remove invalid checkpoint artifact %s.",
+                    target,
+                )
 
     def find_event(self, event_id: str) -> Optional[Dict]:
         checkpoint = self.load()
@@ -445,8 +494,6 @@ class ActiveRunCheckpointStore:
                 checkpoint = self.load()
                 if checkpoint is not None and checkpoint["run_id"] != run_id:
                     return False
-            self.path.unlink(missing_ok=True)
-            self.path.with_name(f"{self.path.name}.tmp").unlink(
-                missing_ok=True
-            )
+            _unlink_with_retry(self.path)
+            _unlink_with_retry(self.path.with_name(f"{self.path.name}.tmp"))
             return True

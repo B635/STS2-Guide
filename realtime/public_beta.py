@@ -19,7 +19,7 @@ from realtime.controller import (
 from realtime.diagnostics import DiagnosticSnapshot, export_diagnostics_zip
 from realtime.post_run_review import PostRunReviewAction
 from realtime.run_records import export_run_records as write_run_records
-from realtime.file_bridge import default_exchange_dir
+from realtime.file_bridge import _unlink_with_retry, default_exchange_dir
 from realtime.installation import (
     InstallReceipt,
     InstallationPreflight,
@@ -151,9 +151,19 @@ class StatusTrayBackend:
 
     def update(self, snapshot: ControllerSnapshot) -> None:
         self.last_snapshot = snapshot
-        self.publisher.update(snapshot.state.value, snapshot.game_running,
-                              snapshot.worker_running, snapshot.compatibility_reasons,
-                              snapshot.activation_count)
+        try:
+            self.publisher.update(
+                snapshot.state.value,
+                snapshot.game_running,
+                snapshot.worker_running,
+                snapshot.compatibility_reasons,
+                snapshot.activation_count,
+            )
+        except OSError:
+            LOGGER.warning(
+                "Transient I/O error publishing runtime status; keeping tray alive.",
+                exc_info=True,
+            )
         self.backend.update(snapshot)
 
     def activate(self) -> None:
@@ -236,10 +246,8 @@ def build_public_beta_controller(args) -> WindowsGuideController:
         )
 
     def clear_advice() -> None:
-        args.output.unlink(missing_ok=True)
-        args.output.with_name(f"{args.output.name}.tmp").unlink(
-            missing_ok=True
-        )
+        _unlink_with_retry(args.output)
+        _unlink_with_retry(args.output.with_name(f"{args.output.name}.tmp"))
 
     checker = (
         _BootstrapCompatibilityChecker(blocking_reasons)

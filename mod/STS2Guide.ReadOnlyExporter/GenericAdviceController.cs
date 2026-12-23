@@ -14,6 +14,8 @@ internal static class GenericAdviceController
 {
     private static readonly object Gate = new();
     private static Control? _owner;
+    private static Control? _treeEnteredOwner;
+    private static Action? _treeEnteredCallback;
     private static Godot.Timer? _timer;
     private static PendingDecisionView? _pending;
     private static IReadOnlyDictionary<string, GenericCandidateAdvice>? _lastAdviceById;
@@ -29,7 +31,8 @@ internal static class GenericAdviceController
     {
         lock (Gate)
         {
-            if (!ReleaseCapabilityGate.IsEnabled(pending.EventType)
+            if (!GodotObject.IsInstanceValid(owner)
+                || !ReleaseCapabilityGate.IsEnabled(pending.EventType)
                 || !IsGenericEvent(pending.EventType)
                 || pending.Candidates.Count == 0)
             {
@@ -80,9 +83,61 @@ internal static class GenericAdviceController
             };
             _timer.Timeout += Poll;
             owner.AddChild(_timer);
+            if (!owner.IsInsideTree())
+            {
+                AttachPendingTreeEntered(owner, _drawer);
+            }
             _lastWriteTicks = 0;
             Invalidate();
         }
+    }
+
+    private static void AttachPendingTreeEntered(
+        Control owner,
+        ContextDrawerHandle drawer)
+    {
+        DetachPendingTreeEntered();
+        _treeEnteredOwner = owner;
+        _treeEnteredCallback = () => ObserverSafety.Run(
+            "generic_advice.tree_entered",
+            () =>
+            {
+                lock (Gate)
+                {
+                    if (!ReferenceEquals(_owner, owner) || drawer != _drawer)
+                    {
+                        return;
+                    }
+                    DetachPendingTreeEntered();
+                    if (!GodotObject.IsInstanceValid(owner)
+                        || !owner.IsInsideTree())
+                    {
+                        return;
+                    }
+                    if (_timer is not null
+                        && GodotObject.IsInstanceValid(_timer)
+                        && _timer.IsStopped())
+                    {
+                        _timer.Start();
+                    }
+                    ContextDrawer.Reposition(_drawer);
+                }
+            }
+        );
+        owner.TreeEntered += _treeEnteredCallback;
+    }
+
+    private static void DetachPendingTreeEntered()
+    {
+        if (_treeEnteredOwner is not null && _treeEnteredCallback is not null)
+        {
+            if (GodotObject.IsInstanceValid(_treeEnteredOwner))
+            {
+                _treeEnteredOwner.TreeEntered -= _treeEnteredCallback;
+            }
+        }
+        _treeEnteredOwner = null;
+        _treeEnteredCallback = null;
     }
 
     internal static void Hide(Control? owner = null)
@@ -106,6 +161,7 @@ internal static class GenericAdviceController
 
     private static void HideInternal()
     {
+        DetachPendingTreeEntered();
         if (_owner is not null)
         {
             StateEventWriter.UnbindDecisionScreen(_owner);

@@ -248,7 +248,7 @@ internal static class RunStateReader
                 "Model",
                 "Card"
             ),
-            Upgrades = Math.Max(0, model.CurrentUpgradeLevel),
+            Upgrades = Math.Clamp(model.CurrentUpgradeLevel, 0, 9),
             Enchantment = model.Enchantment is null
                 ? null
                 : StableIds.FromType(

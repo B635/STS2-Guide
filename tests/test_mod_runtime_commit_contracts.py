@@ -917,5 +917,89 @@ class ModRuntimeCommitContractTests(unittest.TestCase):
         self.assertIn("catch\n            {", self.observer_safety)
         self.assertNotIn("throw", self.observer_safety)
 
+    def test_wave1a_runtime_hardening_mod_contracts(self):
+        # 1. ContextDrawer IsValid + deferred reposition + ClipText + detached TreeEntered.
+        is_valid = _csharp_method(self.drawer, "private static bool IsValid()")
+        self.assertIn("_owner.IsInsideTree()", is_valid)
+        self.assertIn("_owner.GetViewport() is not null", is_valid)
+        sched = _csharp_method(
+            self.drawer,
+            "private static void ScheduleDeferredReposition(",
+        )
+        self.assertIn("RunDeferredSafely(", sched)
+        reposition = _csharp_method(
+            self.drawer,
+            "internal static void Reposition(",
+        )
+        self.assertIn("IsValid()", reposition)
+        self.assertIn("AttachPendingTreeEntered(", self.drawer)
+        self.assertIn("ClipText = true,", self.drawer)
+
+        # 2. RouteAdviceController.Poll & GenericAdviceController.Show scene-tree guards.
+        route_poll = _csharp_method(self.route_controller, "private static void Poll()")
+        self.assertIn("!_screen.IsInsideTree()", route_poll)
+        generic_show = _csharp_method(self.generic_controller, "internal static void Show(")
+        self.assertIn("AttachPendingTreeEntered(", generic_show)
+
+        # 3. SharedFileIo FileShare.Delete + bounded retries across Mod readers/writers.
+        shared_io = (MOD / "SharedFileIo.cs").read_text(encoding="utf-8")
+        self.assertIn("FileShare.ReadWrite | FileShare.Delete", shared_io)
+        self.assertIn("SharedFileIo.ReadAllText(", self.writer)
+        self.assertIn("SharedFileIo.WriteAllTextAtomically(", self.writer)
+        self.assertNotIn("File.ReadAllText(", self.writer)
+        self.assertIn(
+            "SharedFileIo.ReadAllText(",
+            (MOD / "BackendLiveness.cs").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "SharedFileIo.ReadAllText(",
+            (MOD / "AdviceFileReader.cs").read_text(encoding="utf-8"),
+        )
+
+        # 4. RunManager.CleanUp clears all observer sessions + RunStateReader; provisional BeginRun clears player.
+        cleanup = _csharp_method(self.lifecycle, "internal static void AfterCleanUp()")
+        for call in (
+            "GenericAdviceController.Hide()",
+            "MerchantObserver.ClearSessions",
+            "DeckEditObserver.ClearSessions",
+            "EventDecisionObserver.ClearSessions",
+            "RunStateReader.Clear",
+        ):
+            self.assertIn(call, cleanup)
+        begin_run = _csharp_method(self.writer, "internal static void BeginRun()")
+        retain_start = begin_run.index("ShouldRetainCurrentIdentity(")
+        retain_return = begin_run.index("return;", retain_start)
+        self.assertIn("RunStateReader.Clear();", begin_run[retain_start:retain_return])
+
+        # 5. Child expectation 7-or-8 key-set check (allows optional deck_edit_targets).
+        recover = _csharp_method(
+            self.writer,
+            "private static PendingChildParent? TryRecoverPendingChildParent(",
+        )
+        self.assertIn("ChildExpectationValidator.HasValidKeySet(expectation)", recover)
+        self.assertNotIn("expectation.EnumerateObject().Count() != 7", recover)
+
+        # 6. Event combat boundary, merchant card-removal restore, reroll drawer invalidation, upgrade clamp.
+        self.assertIn("nameof(Player.PopulateCombatState)", self.event_observer)
+        self.assertIn("EventDecisionObserver.OnCombatStarted", self.event_observer)
+        self.assertIn("MerchantObserver.TryRestoreIfOpen()", self.deck_edit_observer)
+        self.assertIn("ScheduleExitClose(owner)", self.deck_edit_observer)
+        card_poll = _csharp_method(self.card_panel, "private static void PollAdvice()")
+        self.assertIn("LiveHoldersMatchPending()", card_poll)
+        self.assertIn("!SyncBadges()", card_poll)
+        self.assertIn(
+            "Math.Clamp(model.CurrentUpgradeLevel, 0, 9)",
+            (MOD / "RunStateReader.cs").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "Math.Clamp(card.CurrentUpgradeLevel, 0, 9)",
+            self.deck_edit_observer,
+        )
+        self.assertIn(
+            "Math.Clamp(card.CurrentUpgradeLevel, 0, 9)",
+            (MOD / "DeckEditTargetReader.cs").read_text(encoding="utf-8"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

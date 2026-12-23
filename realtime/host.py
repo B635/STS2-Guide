@@ -36,6 +36,7 @@ from realtime.compatibility import (
 )
 from realtime.file_bridge import (
     GameStateFileBridge,
+    _unlink_with_retry,
     default_checkpoint_path,
     default_exchange_dir,
     default_events_dir,
@@ -193,8 +194,8 @@ def _observe_local_components(
 def _clear_visible_advice(path: Path) -> None:
     """Fail closed before polling when Host compatibility is unavailable."""
 
-    path.unlink(missing_ok=True)
-    path.with_name(f"{path.name}.tmp").unlink(missing_ok=True)
+    _unlink_with_retry(path)
+    _unlink_with_retry(path.with_name(f"{path.name}.tmp"))
 
 
 def _configure_logging(log_path: Path, console: bool) -> None:
@@ -217,11 +218,62 @@ def _configure_logging(log_path: Path, console: bool) -> None:
     )
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Return whether ``pid`` refers to a live OS process (64-bit Win32 safe)."""
+    if pid <= 0:
+        return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    )
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    ctypes.set_last_error(0)
+    handle = kernel32.OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        False,
+        pid,
+    )
+    if not handle:
+        # Access denied means the process exists (e.g., elevated privilege);
+        # never misclassify it as stale.
+        return int(ctypes.get_last_error()) == ERROR_ACCESS_DENIED
+    try:
+        exit_code = wintypes.DWORD(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return True
+        return int(exit_code.value) == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _acquire_instance_lock(exchange_dir: Path) -> None:
     """Atomically create an exclusive lock file for the exchange directory."""
-    import ctypes
-    import ctypes.wintypes
-
     exchange_dir.mkdir(parents=True, exist_ok=True)
     lock_path = exchange_dir / ".host.lock"
     # Use O_CREAT | O_EXCL for atomic create-or-fail (no check-then-write race).
@@ -233,28 +285,27 @@ def _acquire_instance_lock(exchange_dir: Path) -> None:
             stale_pid = int(lock_path.read_text(encoding="utf-8").strip())
         except (ValueError, OSError):
             stale_pid = 0
-        if stale_pid and stale_pid != os.getpid():
-            SYNCHRONIZE = 0x00100000
-            PROCESS_QUERY_LIMITED_INFO = 0x1000
-            handle = ctypes.windll.kernel32.OpenProcess(
-                PROCESS_QUERY_LIMITED_INFO | SYNCHRONIZE,
-                False,
-                stale_pid,
+        if stale_pid and stale_pid != os.getpid() and _pid_is_alive(stale_pid):
+            raise RuntimeError(
+                f"Another host instance (PID {stale_pid}) is already "
+                f"using this exchange directory: {exchange_dir}"
             )
-            if handle:
-                ctypes.windll.kernel32.CloseHandle(handle)
-                raise RuntimeError(
-                    f"Another host instance (PID {stale_pid}) is already "
-                    f"using this exchange directory: {exchange_dir}"
-                )
         # Stale lock — remove and retry atomically.
         try:
-            lock_path.unlink()
+            _unlink_with_retry(lock_path)
         except FileNotFoundError:
             pass
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.write(fd, str(os.getpid()).encode("utf-8"))
-    os.close(fd)
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as exc:
+            raise RuntimeError(
+                f"Another host instance is already using this exchange "
+                f"directory: {exchange_dir}"
+            ) from exc
+    try:
+        os.write(fd, str(os.getpid()).encode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 def _release_instance_lock(exchange_dir: Path) -> None:
@@ -265,7 +316,10 @@ def _release_instance_lock(exchange_dir: Path) -> None:
     except (FileNotFoundError, ValueError, OSError):
         return
     if owner == os.getpid():
-        lock_path.unlink(missing_ok=True)
+        try:
+            _unlink_with_retry(lock_path)
+        except OSError:
+            pass
 
 
 def _application_scoring_preferences(args: argparse.Namespace) -> ScoringPreferences:

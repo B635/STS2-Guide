@@ -59,6 +59,8 @@ internal static class ContextDrawer
     private static bool _sliding;
     private static long _nextHandle;
     private static ContextDrawerHandle _activeHandle;
+    private static Control? _treeEnteredOwner;
+    private static Action? _treeEnteredCallback;
 
     internal static bool IsVisible(ContextDrawerHandle handle)
     {
@@ -84,7 +86,7 @@ internal static class ContextDrawer
         lock (Gate)
         {
             HideInternal();
-            if (captions.Count == 0)
+            if (!GodotObject.IsInstanceValid(owner) || captions.Count == 0)
             {
                 return default;
             }
@@ -112,7 +114,15 @@ internal static class ContextDrawer
                 _toggle = BuildToggleButton();
                 owner.AddChild(_toggle);
                 _collapsed = false;
-                PlaceInternal();
+                if (IsValid())
+                {
+                    PlaceInternal();
+                }
+                else
+                {
+                    AttachPendingTreeEntered(owner, _activeHandle);
+                    ScheduleDeferredReposition(_activeHandle);
+                }
                 return _activeHandle;
             }
             catch
@@ -224,9 +234,11 @@ internal static class ContextDrawer
         if (shouldShow)
         {
             var hiddenCount = _fullRows.Count - _collapsedRows!.Count;
-            _expandRowsButton.Text = _showAllRows
+            var label = _showAllRows
                 ? "收起 ▴"
                 : $"展开其余 {hiddenCount} 项 ▾";
+            _expandRowsButton.Text = label;
+            _expandRowsButton.TooltipText = label;
         }
     }
 
@@ -261,18 +273,71 @@ internal static class ContextDrawer
 
     private static void ScheduleDeferredReposition(ContextDrawerHandle handle)
     {
-        Callable.From(() =>
+        Callable.From(() => RunDeferredSafely(() =>
         {
             Reposition(handle);
-            Callable.From(() => Reposition(handle)).CallDeferred();
-        }).CallDeferred();
+            Callable.From(() => RunDeferredSafely(() => Reposition(handle))).CallDeferred();
+        })).CallDeferred();
+    }
+
+    private static void RunDeferredSafely(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch
+        {
+            // Deferred layout callbacks must never escape into Godot's frame
+            // loop when an owning screen exits or is disposed mid-frame.
+        }
+    }
+
+    private static void AttachPendingTreeEntered(Control owner, ContextDrawerHandle handle)
+    {
+        DetachPendingTreeEntered();
+        _treeEnteredOwner = owner;
+        _treeEnteredCallback = () => RunDeferredSafely(() =>
+        {
+            var matched = false;
+            lock (Gate)
+            {
+                if (handle == _activeHandle)
+                {
+                    DetachPendingTreeEntered();
+                    matched = true;
+                    if (IsValid())
+                    {
+                        PlaceInternal();
+                    }
+                }
+            }
+            if (matched)
+            {
+                ScheduleDeferredReposition(handle);
+            }
+        });
+        owner.TreeEntered += _treeEnteredCallback;
+    }
+
+    private static void DetachPendingTreeEntered()
+    {
+        if (_treeEnteredOwner is not null && _treeEnteredCallback is not null)
+        {
+            if (GodotObject.IsInstanceValid(_treeEnteredOwner))
+            {
+                _treeEnteredOwner.TreeEntered -= _treeEnteredCallback;
+            }
+        }
+        _treeEnteredOwner = null;
+        _treeEnteredCallback = null;
     }
 
     internal static void Reposition(ContextDrawerHandle handle)
     {
         lock (Gate)
         {
-            if (handle == _activeHandle)
+            if (handle == _activeHandle && IsValid())
             {
                 PlaceInternal();
             }
@@ -438,6 +503,8 @@ internal static class ContextDrawer
             Text = "",
             Flat = false,
             Visible = false,
+            ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             MouseFilter = Control.MouseFilterEnum.Stop,
             FocusMode = Control.FocusModeEnum.None,
             MouseDefaultCursorShape = Control.CursorShape.PointingHand,
@@ -509,6 +576,7 @@ internal static class ContextDrawer
                 _ => "成长",
             },
             TooltipText = caption,
+            ClipText = true,
             MouseFilter = Control.MouseFilterEnum.Stop,
             FocusMode = Control.FocusModeEnum.None,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -713,7 +781,9 @@ internal static class ContextDrawer
         _panel.CustomMinimumSize = new Vector2(MinWidth, height);
         _panel.Size = new Vector2(width, height);
         var y = viewport.Position.Y + (viewport.Size.Y - height) / 2F;
-        if (_anchor is not null && GodotObject.IsInstanceValid(_anchor))
+        if (_anchor is not null
+            && GodotObject.IsInstanceValid(_anchor)
+            && _anchor.IsInsideTree())
         {
             y = _anchor.GetGlobalRect().GetCenter().Y - height / 2F;
         }
@@ -765,6 +835,8 @@ internal static class ContextDrawer
             && _panel is not null
             && _toggle is not null
             && GodotObject.IsInstanceValid(_owner)
+            && _owner.IsInsideTree()
+            && _owner.GetViewport() is not null
             && GodotObject.IsInstanceValid(_panel)
             && GodotObject.IsInstanceValid(_toggle);
     }
@@ -802,6 +874,7 @@ internal static class ContextDrawer
 
     private static void HideInternal()
     {
+        DetachPendingTreeEntered();
         StopTween();
         if (_toggle is not null && GodotObject.IsInstanceValid(_toggle))
         {

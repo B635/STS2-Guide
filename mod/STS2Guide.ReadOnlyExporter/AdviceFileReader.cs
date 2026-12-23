@@ -11,7 +11,7 @@ internal static class AdviceFileReader
     {
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            using var document = JsonDocument.Parse(SharedFileIo.ReadAllText(path));
             var value = validate(document.RootElement);
             return value is null
                 ? new(null, AdviceAvailability.Unavailable)
