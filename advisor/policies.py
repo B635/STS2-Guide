@@ -258,6 +258,7 @@ CARD_REWARD_POLICY_FACTORIES = {
 
 _CARD_REWARD_POLICY_ALIASES = {
     "card_reward:deck_fitness_3": DECK_FITNESS_POLICY_VERSION,
+    "card_reward:deck_fitness_3_1": DECK_FITNESS_POLICY_VERSION,
 }
 
 

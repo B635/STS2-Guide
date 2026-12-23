@@ -6,10 +6,10 @@ internal sealed class StateEvent
 {
     internal const int CurrentSchemaVersion = 9;
     internal const string ProducerId = "STS2GuideReadOnlyExporter";
-    internal const string ProducerVersion = "0.5.0";
+    internal const string ProducerVersion = "0.6.0";
     internal const string ProducerSource = "sts2-guide-readonly-mod";
     internal const string ReleaseFingerprint =
-        "5b98eaa888e150b1a6bd8cd347678a4020615e98319762fc5ff1d78f08d26635";
+        "66fb187bdbca6d4d3dd64530e05c10236ea3c0e927492b1de7a885e78a5995a1";
 
     [JsonPropertyName("schema_version")]
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;

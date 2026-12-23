@@ -48,9 +48,9 @@ class CompatibilityManifestTests(unittest.TestCase):
 
     def test_checked_in_manifest_identifies_01150_test_candidate(self):
         # Build identity permits local acceptance testing; it is not live evidence.
-        self.assertEqual(self.manifest.guide.version, "0.5.0-alpha.0")
-        self.assertEqual(self.manifest.mod.version, "0.5.0")
-        self.assertEqual(self.manifest.policy.bundle_version, "extended-decision-policy-v13")
+        self.assertEqual(self.manifest.guide.version, "0.6.0-alpha.0")
+        self.assertEqual(self.manifest.mod.version, "0.6.0")
+        self.assertEqual(self.manifest.policy.bundle_version, "extended-decision-policy-v14")
         self.assertEqual(self.manifest.game.version, "0.115.0")
         self.assertEqual(
             self.manifest.release_fingerprint,

@@ -1,6 +1,6 @@
 # TASK-033：`0.6.0-alpha.0` 高频限时/计数遗物机制、Phase 4 引擎解耦、多决策评测、商店附魔与混合 UI 升级
 
-- 状态：待实现
+- 状态：待安装与真机验收
 - 创建日期：2026-12-21
 - 基线提交：`main` `bbdcc1b`（`0.5.0-alpha.0` / Mod `0.5.0` / `Policy Bundle v13`，全量门禁 `1,042 / 1,042` PASS 与 GitHub Actions CI `3/3` 全绿；尚未完成本机安装与 Steam 局内实机验收）
 - 目标发行基线：`0.6.0-alpha.0` / Mod `0.6.0` / `Steam STS2 v0.115.0` / `Policy Bundle v14`
@@ -100,11 +100,19 @@
 
 ### 4.1 Wave A1 实施记录（Codex `gpt-6.3-astra high`）
 
-待填写。
+已合入 `main`（提交 `6be7c18`，2026-12-22）：
+
+- **`advisor/deck_mechanics.py` Phase 4 零漂移模块化拆出**：从 `advisor/deck_mechanics.py` 提取 `advisor/mechanics/estimates.py` 与 `advisor/mechanics/settlement.py`，主文件由 `2,389` 行缩减至 `1,079` 行并保持对外门面符号稳定。
+- **限时与跨战持久计数遗物原语**：按程序集 IL 事实新增 `uses.combats`、`limit: next_combat_only`、`counter: run` 原语，覆盖 `BONE_TEA`、`EMBER_TEA`、`TEA_OF_DISCOURTESY`、`PEN_NIB`、`NUNCHAKU`、`INK_BOTTLE`、`HAPPY_FLOWER`，无任何实体 ID 硬编码；运行期当前计数未知时显式披露 `relic_runtime_counter_unknown:`，不伪造精确计数。引擎全量覆盖由 `766` 提升至 `772/1271`，遗物覆盖达到 `236/315`（`75%`）。
+- **多决策评测与第 2 幕跳过率诊断**：新增 `scripts/evaluate_decisions.py` 与诊断报告 [`docs/eval/060-act2-and-cross-decision-report.md`](../../eval/060-act2-and-cross-decision-report.md)；成对聚类 Bootstrap 拆解第 2 幕跳过分歧为 14 例阈值翻转 / 4 例接近平局 / 4 例候选缺口 / 11 例其他缺口；跨决策检查确认免费拒绝却付费购买为 `0/512`，`1791474137.run` Tier-1 一致性通过。
 
 ### 4.2 Wave A2 实施记录（Swarm UI）
 
-待填写。
+已合入 `main`（提交 `ba2ee1b`，2026-12-22）：
+
+- **混合模式 `ContextDrawer` 升级**：接入后端置信度提示（低置信/接近平局）、相对“跳过/离开”带符号基准分差、三层信息层级与低于基准视觉弱化、展开/收起评分依据后动态重算抽屉高度，以及防截断宽度 `316F`（仍严守 `<= 30%` 视口宽度红线与纯只读零侵入边界）。
+- **原地只读分数角标视觉优化**：增强角标投影与描边对比度，不干扰原生按钮交互。
+- **布局回归验证**：补充并通过无头 Godot Mono 4.5.1 `DrawerLayoutTests` 回归，覆盖上述排版、动态高度与红线约束。
 
 ### 4.3 Wave B 实施记录（商店附魔协同协议扩展）
 
@@ -117,8 +125,24 @@
 
 ### 4.4 Wave C 全量发行门禁、安装包产物与 CI 证据
 
-待填写。
+2026-12-22 已完成 Wave A2（`ba2ee1b`）、Wave A1（`6be7c18`）、Wave B（`9e0c169`）集成与 `0.6.0-alpha.0` 版本同步，本地全量发行门禁与桌面安装包构建全部通过：
+
+- **发行身份（[`packaging/compatibility.json`](../../../packaging/compatibility.json)）**：
+  - `guide.version`: `0.6.0-alpha.0`，`mod.version`: `0.6.0`，`game.version`: `0.115.0`（`sts2.dll` SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`）；
+  - `policy.bundle_version`: `extended-decision-policy-v14`（`card_reward:deck_fitness_3_2`、`route:mode_aware_risk_v6`、`merchant_deck_fitness_v10`、`campfire_structured_v9`、`neow_relic_choice_v8`、`event_structured_allowlist_v8`、`deck_edit:structured_targets_v8`）；
+  - `snapshot_id`: `knowledge-2e4bfb527ed48fef-facts-8f5a909193363077-params-04c428da318425c3`；
+  - `release_fingerprint`: `66fb187bdbca6d4d3dd64530e05c10236ea3c0e927492b1de7a885e78a5995a1`。
+- **全量构建与门禁**（`pwsh -NoProfile -File .\scripts\build_public_beta.ps1 -Python D:\miniconda3\envs\sts2\python.exe`，退出码 `0`，耗时 `4m36s`）：
+  - **全量 Python/C#/Godot 门禁**：**`1,054 / 1,054` PASS**（`Ran 1054 tests in 176.954s — OK`，0 失败 / 0 错误 / 0 跳过），含无头 Godot Mono 4.5.1 `DrawerLayoutTests` 与 C# `ModBehaviorTests`（含 `MerchantEntryIdentityTests`）；
+  - **Mod `0.6.0` 三件套编译**：**`0` 警告、`0` 错误**
+    - `STS2GuideReadOnlyExporter.dll`（`350720` bytes，SHA-256 `1eeefac310be346730deef46d4a0576cfde298d587d485022b45f95720f1d384`）；
+    - `STS2GuideReadOnlyExporter.json`（`355` bytes，SHA-256 `23090f978baa4ed7c24a805c00c9e583ed24f177524419c52076edb85888c5fb`）；
+    - `STS2GuideReadOnlyExporter.pck`（`692` bytes，SHA-256 `7dc1b5bc7b680e4481f4775bd725e77483e5e26b0ef010b030efb96009099171`）；
+  - **冻结 EXE**：`dist\STS2 Guide.exe`（`70918623` bytes，SHA-256 `5ac496333554f969efeea83ee314b70d8853279bc57fe4585de504d0694ae39`），`--startup-check` 通过；
+  - **Inno Setup 6 安装包**：`dist\installer\STS2-Guide-0.6.0-alpha.0-win-x64-setup.exe`（`68.96 MB` / `72311275` bytes，SHA-256 `e7c46d80fb0ab917b33ba3967ced65e8600c80de7c62107ac08b213478feeca4`）；
+  - **Payload 审计**：`scripts/audit_public_beta.py` 通过（`dist\release-manifest.json`）。
+- **待核验与实机边界**：推送后仍待确认 GitHub Actions CI `3/3` 全绿；本机 `STS2-Guide-0.6.0-alpha.0-win-x64-setup.exe` / Mod `0.6.0` 三件套安装核对与 Steam 局内实机验收**尚未执行**。
 
 ### 4.5 独立审查结论
 
-待审查。
+待推送后确认 GitHub Actions CI `3/3` 全绿并完成独立审查；本机安装核对与 Steam 局内实机验收仍待执行。
