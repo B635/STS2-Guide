@@ -32,7 +32,6 @@ analysis = Analysis(
             str(root / "build" / "release" / "sts2-guide-template.db"),
             "data",
         ),
-        (str(root / "data" / "combat_calibration.json"), "data"),
         (str(root / "data" / "assembly" / "potion_facts.json"), "data/assembly"),
         (str(root / "protocol" / "state-event.schema.json"), "protocol"),
         (str(root / "protocol" / "state-event.example.json"), "protocol"),

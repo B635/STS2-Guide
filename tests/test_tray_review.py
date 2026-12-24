@@ -252,39 +252,113 @@ class HtmlReportEndToEndTests(unittest.TestCase):
         self.assertIn('data-evidence="C"', doc)
 
     def test_unscored_shop_purchase_is_not_misreported_as_engine_top(self):
-        # Unmodified 1791474137 F03-shop (engine_top == leave in v0.115.0):
-        # choice-cell faithfully shows the unscored purchase and never echoes leave.
+        # 1791474137.run now recovers F03-shop's bought CARD.HAUNT from cards_gained;
+        # copy to a temp .run file and replace F03's purchase with an unmodeled
+        # relic (not in shop offers) so bought_unscored >= 1 is genuinely exercised.
         before_hash = _sha256_bytes(UNSCORED_SHOP_RUN)
-        doc = html_report.render_run_review_html(UNSCORED_SHOP_RUN, engine=self.engine)
-        self.assertEqual(before_hash, _sha256_bytes(UNSCORED_SHOP_RUN))
-        f03_match = re.search(
-            r'<tr[^>]*data-kind="shop"[^>]*>.*?F03.*?</tr>',
-            doc,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(f03_match)
-        f03_row = f03_match.group(0)
-        self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', f03_row)
-        self.assertIn("<td>离开商店</td>", f03_row)
-        self.assertNotIn('<td class="choice-cell">离开商店</td>', f03_row)
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp_run_path = Path(tempdir) / UNSCORED_SHOP_RUN.name
+            shutil.copy2(UNSCORED_SHOP_RUN, temp_run_path)
+            run_data = load_run(temp_run_path)
 
-        # In-memory variant where engine_top recommends buying a specific card
-        # (GRAVE_WARDEN / 守墓人): choice-cell still shows the unscored purchase,
-        # never misreporting the engine_top card as the player's purchase.
-        buy_run = copy.deepcopy(load_run(UNSCORED_SHOP_RUN))
-        buy_run["map_point_history"][0][2]["player_stats"][0]["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
-        buy_review = RunReview(self.engine, buy_run, "1791474137-buy")
-        buy_doc = html_report.render_review_html(buy_review)
-        buy_f03_match = re.search(
-            r'<tr[^>]*data-kind="shop"[^>]*>.*?F03.*?</tr>',
-            buy_doc,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(buy_f03_match)
-        buy_f03_row = buy_f03_match.group(0)
-        self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', buy_f03_row)
-        self.assertIn("<td>守墓人</td>", buy_f03_row)
-        self.assertNotIn('<td class="choice-cell">守墓人</td>', buy_f03_row)
+            floor = 0
+            shop_frame = None
+            for act_points in run_data.get("map_point_history") or ():
+                for frame in act_points:
+                    floor += 1
+                    if floor == 3:
+                        self.assertEqual(frame.get("map_point_type"), "shop")
+                        shop_frame = frame
+                        break
+                if shop_frame is not None:
+                    break
+            self.assertIsNotNone(shop_frame)
+
+            shop_stats = shop_frame["player_stats"][0]
+            shop_stats["cards_gained"] = [
+                card for card in shop_stats.get("cards_gained") or ()
+                if card.get("id") != "CARD.HAUNT"
+            ]
+            shop_stats["bought_relics"] = ["RELIC.UNMODELED_MYSTERY_RELIC"]
+
+            # Keep final deck & later rest-site upgrade consistent with removing CARD.HAUNT.
+            player = run_data["players"][0]
+            player["deck"] = [
+                card for card in player.get("deck") or ()
+                if card.get("id") != "CARD.HAUNT"
+            ]
+            for card in player["deck"]:
+                if card.get("id") == "CARD.BODYGUARD":
+                    card["current_upgrade_level"] = 1
+                    break
+            for act_points in run_data.get("map_point_history") or ():
+                for frame in act_points:
+                    pstats = (frame.get("player_stats") or [{}])[0]
+                    upgraded = pstats.get("upgraded_cards") or []
+                    if "CARD.HAUNT" in upgraded:
+                        pstats["upgraded_cards"] = [
+                            "CARD.BODYGUARD" if cid == "CARD.HAUNT" else cid
+                            for cid in upgraded
+                        ]
+
+            temp_run_path.write_text(json.dumps(run_data), encoding="utf-8")
+
+            review = review_file(self.engine, temp_run_path)
+            doc = html_report.render_run_review_html(temp_run_path, engine=self.engine)
+            self.assertEqual(before_hash, _sha256_bytes(UNSCORED_SHOP_RUN))
+            self.assertEqual(review.warnings, [])
+
+            f03_rec = review.decision("F03-shop").record
+            self.assertGreaterEqual(int(f03_rec.get("bought_unscored") or 0), 1)
+            self.assertEqual(f03_rec.get("chosen"), "bought_unscored")
+            self.assertEqual(f03_rec.get("evidence_grade"), "C")
+            self.assertIsNone(f03_rec.get("tier"))
+            self.assertIsNone(f03_rec.get("buy_or_leave_agree"))
+            top_id = f03_rec.get("engine_top")
+            self.assertIsNotNone(top_id)
+            top_name = html_report._esc(html_report._option_name(f03_rec, top_id))
+
+            f03_match = re.search(
+                r'<tr[^>]*data-kind="shop"[^>]*>.*?F03.*?</tr>',
+                doc,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(f03_match)
+            f03_row = f03_match.group(0)
+            self.assertIn('data-evidence="C"', f03_row)
+            self.assertIn("证据 C", f03_row)
+            self.assertIn("未计分", f03_row)
+            self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', f03_row)
+            self.assertIn(f"<td>{top_name}</td>", f03_row)
+            self.assertNotIn(f'<td class="choice-cell">{top_name}</td>', f03_row)
+
+            # Variant where a high-value card (GRAVE_WARDEN / 守墓人) is offered in
+            # the shop: choice-cell still faithfully reports the unscored purchase
+            # at Grade C and never misreports engine_top as the player's purchase.
+            buy_run = copy.deepcopy(run_data)
+            buy_run["map_point_history"][0][2]["player_stats"][0]["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
+            buy_review = RunReview(self.engine, buy_run, "1791474137-buy")
+            buy_rec = buy_review.decision("F03-shop").record
+            self.assertGreaterEqual(int(buy_rec.get("bought_unscored") or 0), 1)
+            self.assertEqual(buy_rec.get("evidence_grade"), "C")
+            buy_top_id = buy_rec.get("engine_top")
+            self.assertIsNotNone(buy_top_id)
+            buy_top_name = html_report._esc(html_report._option_name(buy_rec, buy_top_id))
+
+            buy_doc = html_report.render_review_html(buy_review)
+            buy_f03_match = re.search(
+                r'<tr[^>]*data-kind="shop"[^>]*>.*?F03.*?</tr>',
+                buy_doc,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(buy_f03_match)
+            buy_f03_row = buy_f03_match.group(0)
+            self.assertIn('data-evidence="C"', buy_f03_row)
+            self.assertIn("证据 C", buy_f03_row)
+            self.assertIn("未计分", buy_f03_row)
+            self.assertIn('<td class="choice-cell">已购买（1 项未计分商品）</td>', buy_f03_row)
+            self.assertIn(f"<td>{buy_top_name}</td>", buy_f03_row)
+            self.assertNotIn(f'<td class="choice-cell">{buy_top_name}</td>', buy_f03_row)
 
     def test_collected_single_player_run_renders_end_to_end_readonly(self):
         if not COLLECTED_ROOT.is_dir():

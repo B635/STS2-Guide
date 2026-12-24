@@ -45,7 +45,7 @@ class PublicBetaPackagingTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("sts2-guide-template.db", spec)
-        self.assertIn("combat_calibration.json", spec)
+        self.assertNotIn("combat_calibration.json", spec)
         self.assertIn("sts2-guide.png", spec)
         self.assertIn("sts2-guide.ico", spec)
         self.assertNotIn('root / "data" / "knowledge.json"', spec)
