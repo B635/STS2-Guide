@@ -29,13 +29,14 @@ from __future__ import annotations
 
 import collections
 import copy
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from advisor.deck_fitness import _pick_margin
 from advisor.golden_set import card_reward_request
-from advisor.history_requests import deck_counts, rest_request, shop_request, unscorable_reason
+from advisor.history_requests import rest_request, shop_request, unscorable_reason
 from advisor.run_history import RunHistoryError, bare_id, load_run, replay_run
 from review.engine import Engine
 
@@ -49,6 +50,9 @@ EVIDENCE_A_REASONS = {
     "rest": "可准确还原篝火选项与当前牌组现场",
 }
 EVIDENCE_B_SHOP_CLAUSE = "商店价格按基础稀有度估算（不含打折/会员卡等）"
+EVIDENCE_B_REPLAY_WARNING_CLAUSE = "历史回放存在状态缺口告警"
+EVIDENCE_B_EXTRA_REST_CLAUSE = "篝火存在未建模额外遗物选项"
+EVIDENCE_B_ACT_BOSS_ESTIMATED_CLAUSE = "本幕未到达 Boss，按本幕 Boss 池估算需求"
 EVIDENCE_B_GAPS_CLAUSE = "含部分未建模机制缺口"
 EVIDENCE_B_FALLBACK_CLAUSE = "含静态回退估值"
 EVIDENCE_B_LOW_CLAUSE = "引擎置信度低"
@@ -155,16 +159,61 @@ def _tier(options: List[dict], top: Optional[str], chosen: Optional[str], confid
     return (2 if reasons else 1), gap, reasons
 
 
+def _extra_rest_relics(record: Mapping) -> List[str]:
+    """Return unmodeled extra-rest-option relic IDs attached to a rest record."""
+
+    raw = record.get("extra_rest_options")
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        relics = [str(r).strip().upper() for r in raw if str(r).strip()]
+        if relics:
+            return sorted(dict.fromkeys(relics))
+    note = str(record.get("note") or "").strip()
+    if note.startswith("extra_rest_options:"):
+        tail = note.split(":", 1)[1]
+        relics = [part.strip().upper() for part in tail.split(",") if part.strip()]
+        if relics:
+            return sorted(dict.fromkeys(relics))
+    return []
+
+
+def _act_bosses_from_repository(repository) -> Dict[str, List[str]]:
+    """Read act -> boss encounter IDs from the SQLite catalog (works in frozen mode)."""
+
+    mapping: Dict[str, List[str]] = {}
+    try:
+        with repository.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT upper(c.external_id) AS act_id, upper(m.target_external_id) AS boss_id
+                FROM catalog_entities c
+                JOIN act_entity_memberships m ON m.act_key = c.entity_key
+                WHERE c.entity_type = 'acts' AND m.relation_type = 'bosses'
+                ORDER BY c.ordinal, m.ordinal
+                """
+            ).fetchall()
+    except Exception:
+        return mapping
+    for row in rows:
+        mapping.setdefault(str(row["act_id"]), []).append(str(row["boss_id"]))
+    return mapping
+
+
 def _evidence(record: Mapping) -> tuple:
     """(grade, reason) of one scored record; see the module docstring."""
 
     top, chosen = record.get("engine_top"), record.get("chosen")
     policy_status = str(record.get("policy_status") or "")
     if (record.get("tier") is None or top is None or chosen is None
+            or chosen == "bought_unscored"
+            or int(record.get("bought_unscored") or 0) > 0
             or policy_status in C_STATUSES
             or C_REASONS & set(record.get("not_strict_because") or ())):
         return "C", EVIDENCE_C
     by_id = {o["id"]: o for o in record.get("options") or ()}
+    if top not in by_id or chosen not in by_id:
+        return "C", EVIDENCE_C
+    if by_id[top].get("deck_score") is None or by_id[chosen].get("deck_score") is None:
+        return "C", EVIDENCE_C
     compared = []
     seen_ids = set()
     for cid in (top, chosen):
@@ -184,6 +233,13 @@ def _evidence(record: Mapping) -> tuple:
     clauses = []
     if record.get("kind") == "shop":
         clauses.append(EVIDENCE_B_SHOP_CLAUSE)
+    if record.get("replay_warnings"):
+        clauses.append(EVIDENCE_B_REPLAY_WARNING_CLAUSE)
+    extra_rest = _extra_rest_relics(record)
+    if extra_rest:
+        clauses.append(f"{EVIDENCE_B_EXTRA_REST_CLAUSE}（{','.join(extra_rest)}）")
+    if record.get("act_boss_estimated"):
+        clauses.append(EVIDENCE_B_ACT_BOSS_ESTIMATED_CLAUSE)
     if has_fallback:
         clauses.append(EVIDENCE_B_FALLBACK_CLAUSE)
     if has_non_fallback_gap:
@@ -250,22 +306,15 @@ class RunReview:
         decks = self.engine.starting_decks
         if not decks.get(character):
             raise ReviewError(f"unknown character {character}")
+        act_bosses = _act_bosses_from_repository(self.engine.repository)
         try:
-            replay = replay_run(self.run, decks[character], self.run_key)
+            replay = replay_run(self.run, decks[character], self.run_key, act_bosses=act_bosses or None)
         except (AttributeError, KeyError, TypeError, ValueError, RunHistoryError) as exc:
             raise ReviewError(f"the run cannot be replayed ({type(exc).__name__}: {exc})") from exc
         if replay["problems"]:
             raise ReviewError(f"the run cannot be replayed exactly: {replay['problems'][0]}")
         self.character = character
         self.warnings = list(replay["warnings"])
-
-        decks_at: Dict[int, list] = {}
-        for row in replay["decisions"]:
-            decks_at[row["floor"]] = row["scoring_view"]["state"]["deck"]
-        for s in replay["situations"]:
-            decks_at[s["source"]["floor"]] = s["scoring_view"]["state"]["deck"]
-        for f in replay["fights"]:
-            decks_at[f["floor"]] = f["deck"]
 
         rows = [("card_reward", s["source"]["floor"], s) for s in replay["situations"]]
         rows += [(r["kind"], r["floor"], r) for r in replay["decisions"] if r["kind"] in ("rest", "shop")]
@@ -289,7 +338,7 @@ class RunReview:
                 if not self._score_rest(decision, row):
                     continue
             else:
-                self._score_shop(decision, row, decks_at.get(floor + 1))
+                self._score_shop(decision, row)
             self.decisions[ident] = decision
 
     def _new_id(self, floor: int, kind: str) -> str:
@@ -308,7 +357,7 @@ class RunReview:
             *(str(g) for g in (payload_shared or ()) if g),
             *(str(g) for g in rec.data_gaps if str(g).startswith("capture_warning:")),
         )))
-        return {
+        record = {
             "id": decision.id, "kind": decision.kind, "floor": decision.floor, "act": decision.act,
             "hp": state["hp"], "max_hp": state["max_hp"], "gold": state["gold"],
             "engine_top": rec.recommended_candidate_id, "confidence": rec.confidence, "policy_status": rec.status,
@@ -316,6 +365,12 @@ class RunReview:
             "shared_gaps": shared_gaps,
             "options": _option_rows(rec, self.engine, _candidate_kinds(request)),
         }
+        if self.warnings:
+            record["replay_warnings"] = list(self.warnings)
+        boss_ids = (decision.view.get("map_context") or {}).get("boss_encounter_ids") or ()
+        if len(boss_ids) > 1:
+            record["act_boss_estimated"] = True
+        return record
 
     def _finish(
         self,
@@ -370,37 +425,111 @@ class RunReview:
         extra = sorted(EXTRA_REST_OPTION_RELICS & set(decision.view["state"]["relics"]))
         if extra:
             record["note"] = "extra_rest_options:" + ",".join(extra)
+            record["extra_rest_options"] = extra
         if row.get("upgraded"):
             record["upgraded"] = {"card": row["upgraded"], "name": self.engine.catalog.name("card", row["upgraded"])}
         decision.record = record
         self._finish(record, chosen)
         return True
 
-    def _score_shop(self, decision: Decision, row: Mapping, deck_after: Optional[list]) -> None:
-        # The record lists only the cards left on sale, so the cards bought are
-        # read from the deck at the next recorded point and put back as offers.
-        before = deck_counts(row["scoring_view"]["state"]["deck"])
-        removed = collections.Counter((e["card"], int(e["upgrades"] or 0)) for e in row["bought"]["removed"])
-        unknown = 0
-        if deck_after is not None:
-            bought_cards = sorted((deck_counts(deck_after) - (before - removed)).elements())
-        else:
-            bought_cards = [(c, 0) for c in row["bought"]["colorless"]]
-            unknown = max(0, SHOP_CARD_SLOTS - len(row["offers"]["cards"]) - len(bought_cards))
+    def _score_shop(self, decision: Decision, row: Mapping) -> None:
+        # Bought cards are recovered directly from the shop point's ``cards_gained``
+        # by ``advisor/run_history.py`` (plus any ``bought_colorless`` fallback),
+        # never relying on ``floor + 1`` being a scored point.
         fixed = copy.deepcopy(dict(row))
         fixed["scoring_view"]["state"]["gold"] = row["gold_before"]
-        first = len(fixed["offers"]["cards"])
-        for card, upgrades in bought_cards:
-            fixed["offers"]["cards"].append({"card": card, "upgrades": upgrades, "enchantment": None,
-                                             "enchantment_amount": None})
+        bought_entries: List[dict] = [dict(e) for e in row["bought"].get("cards") or ()]
+        bought_card_counts = collections.Counter(e["card"] for e in bought_entries)
+        for card_id, extra_count in (
+            collections.Counter(row["bought"].get("colorless") or ()) - bought_card_counts
+        ).items():
+            for _ in range(extra_count):
+                bought_entries.append({
+                    "card": card_id, "upgrades": 0, "enchantment": None, "enchantment_amount": None,
+                })
+        # Ensure every bought card is present in fixed["offers"]["cards"] without
+        # duplicating entries already merged by replay_run.
+        offer_slots = list(fixed["offers"]["cards"])
+        claimed_offer_indices = set()
+        for entry in bought_entries:
+            exact_idx = next(
+                (
+                    i for i in range(len(offer_slots) - 1, -1, -1)
+                    if i not in claimed_offer_indices
+                    and offer_slots[i]["card"] == entry["card"]
+                    and int(offer_slots[i].get("upgrades") or 0) == int(entry.get("upgrades") or 0)
+                    and offer_slots[i].get("enchantment") == entry.get("enchantment")
+                    and offer_slots[i].get("enchantment_amount") == entry.get("enchantment_amount")
+                ),
+                None,
+            )
+            if exact_idx is None:
+                exact_idx = next(
+                    (
+                        i for i in range(len(offer_slots) - 1, -1, -1)
+                        if i not in claimed_offer_indices
+                        and offer_slots[i]["card"] == entry["card"]
+                        and int(offer_slots[i].get("upgrades") or 0) == int(entry.get("upgrades") or 0)
+                    ),
+                    None,
+                )
+            if exact_idx is not None:
+                claimed_offer_indices.add(exact_idx)
+            else:
+                claimed_offer_indices.add(len(offer_slots))
+                offer_slots.append({
+                    "card": entry["card"],
+                    "upgrades": int(entry.get("upgrades") or 0),
+                    "enchantment": entry.get("enchantment"),
+                    "enchantment_amount": entry.get("enchantment_amount"),
+                })
+        fixed["offers"]["cards"] = offer_slots
+
         request = shop_request(fixed, self.engine.rarity)
         rec = self.engine.merchant.recommend(request)
         record = self._base(decision, rec, request)
         record["gold"] = row["gold_before"]
-        ids = {c.candidate_id for c in request.candidates}
-        bought = [f"card:{first + i}:{card}" for i, (card, _) in enumerate(bought_cards)]
-        unmatched = [b for b in bought if b not in ids]
-        bought = [b for b in bought if b in ids]
+
+        card_candidates = [c for c in request.candidates if c.candidate_id.startswith("card:")]
+        used_cids = set()
+        bought: List[str] = []
+        unmatched = 0
+        for entry in bought_entries:
+            card_id = entry["card"]
+            upgrades = int(entry.get("upgrades") or 0)
+            ench = entry.get("enchantment")
+            ench_amt = entry.get("enchantment_amount")
+            match = next(
+                (
+                    c for c in reversed(card_candidates)
+                    if c.candidate_id not in used_cids
+                    and c.label == card_id
+                    and int((c.payload or {}).get("upgrades") or 0) == upgrades
+                    and (c.payload or {}).get("enchantment") == ench
+                    and (c.payload or {}).get("enchantment_amount") == ench_amt
+                ),
+                None,
+            ) or next(
+                (
+                    c for c in reversed(card_candidates)
+                    if c.candidate_id not in used_cids
+                    and c.label == card_id
+                    and int((c.payload or {}).get("upgrades") or 0) == upgrades
+                ),
+                None,
+            ) or next(
+                (
+                    c for c in reversed(card_candidates)
+                    if c.candidate_id not in used_cids and c.label == card_id
+                ),
+                None,
+            )
+            if match is not None:
+                used_cids.add(match.candidate_id)
+                bought.append(match.candidate_id)
+            else:
+                unmatched += 1
+
         names = set(row["bought"]["relics"]) | set(row["bought"]["potions"])
         matched_named = [c for c in request.candidates
                          if c.candidate_id.startswith(("relic:", "potion:")) and c.label in names]
@@ -408,9 +537,9 @@ class RunReview:
         unmatched_names = len(names - {c.label for c in matched_named})
         if row["bought"]["removed"]:
             bought.append("removal")
-        bought_any = bool(bought or unmatched or unknown or names or row["bought"]["colorless"])
+        bought_any = bool(bought or unmatched or unmatched_names or names or row["bought"]["colorless"])
         record["bought"] = sorted(set(bought))
-        record["bought_unscored"] = len(unmatched) + unknown + unmatched_names
+        record["bought_unscored"] = unmatched + unmatched_names
         decision.record = record
         # Keep record["chosen"] faithful to the player's actual purchase; decouple
         # shop buy-or-leave agreement from whether the exact item matched engine_top.
@@ -434,22 +563,23 @@ class RunReview:
             if top is None:
                 record["buy_or_leave_agree"] = None
                 self._finish(record, chosen)
+            elif record["bought_unscored"] or not scored:
+                # Any unscored purchase (or unknown/unpriced chosen item) must remain
+                # Grade C unjudged — never upgraded to Grade B / agree_override.
+                record["buy_or_leave_agree"] = None
+                self._finish(record, chosen, unjudged_reason="choice_not_scored")
             elif top == "leave":
-                if record["bought_unscored"]:
-                    # A purchase the engine could not price: keep real chosen, mark buy-or-leave unjudged.
-                    record["buy_or_leave_agree"] = None
-                    self._finish(record, chosen, unjudged_reason="choice_not_scored")
-                else:
-                    record["buy_or_leave_agree"] = False
-                    self._finish(record, chosen)
+                record["buy_or_leave_agree"] = False
+                self._finish(record, chosen)
             else:
-                # Both engine and player chose to buy rather than leave.
+                # Both engine and player chose to buy rather than leave, and player's purchase is scored.
                 record["buy_or_leave_agree"] = True
                 self._finish(record, chosen, agree_override=True)
 
     # ---------------------------------------------------------------- views
     def summary(self) -> dict:
         records = [d.record for d in self.decisions.values()]
+        scored = [r for r in records if r.get("evidence_grade") != "C"]
         judged = [r for r in records if r["tier"] is not None and r.get("evidence_grade") != "C"]
         agree = sum(r["tier"] == 0 for r in judged)
         flags = sorted(
@@ -457,7 +587,7 @@ class RunReview:
             key=lambda r: (-r["gap"], r["floor"]),
         )
         players = self.run["players"][0]
-        last_floor = max((d.floor for d in self.decisions.values()), default=0)
+        last_floor = max((d.floor for d in self.decisions.values() if d.record.get("evidence_grade") != "C"), default=0)
         return {
             "run_id": self.run_key,
             "character": self.character,
@@ -469,7 +599,7 @@ class RunReview:
             "acts_reached": len(self.run.get("map_point_history") or ()),
             "last_scored_floor": last_floor,
             "final_deck_size": len(players.get("deck") or ()),
-            "decisions_scored": collections.Counter(r["kind"] for r in records),
+            "decisions_scored": collections.Counter(r["kind"] for r in scored),
             "decisions_skipped": collections.Counter(s["reason"].split(":")[0] for s in self.skipped),
             "agreement": {"agree": agree, "judged": len(judged),
                           "rate": round(agree / len(judged), 3) if judged else None},
@@ -488,6 +618,37 @@ class RunReview:
             return self.decisions[decision_id]
         except KeyError:
             raise ReviewError(f"no scored decision {decision_id}; scored: {', '.join(self.decisions)}") from None
+
+
+MAX_RUN_FILE_BYTES = 16 * 1024 * 1024  # 16 MiB cap for a single .run JSON file
+
+
+def validate_run_path(raw_path: str | Path, *, max_bytes: int = MAX_RUN_FILE_BYTES) -> Path:
+    """Validate that ``raw_path`` points to an existing regular ``.run`` file within ``max_bytes``."""
+
+    text = str(raw_path or "").strip()
+    if not text or "\x00" in text:
+        raise ReviewError("run file path must be a non-empty .run file path")
+    candidate = Path(text).expanduser()
+    if candidate.suffix.lower() != ".run":
+        raise ReviewError("review_run only accepts .run files")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        raise ReviewError(f"run file not found: {raw_path}") from None
+    if resolved.suffix.lower() != ".run":
+        raise ReviewError("review_run only accepts .run files")
+    try:
+        info = resolved.stat()
+    except OSError:
+        raise ReviewError(f"run file is unreadable: {raw_path}") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ReviewError("review_run requires a regular .run file")
+    if info.st_size > max_bytes:
+        raise ReviewError(
+            f"run file exceeds {max_bytes // (1024 * 1024)} MiB size limit ({info.st_size} bytes)"
+        )
+    return resolved
 
 
 def review_file(engine: Engine, path: Path, run_key: Optional[str] = None) -> RunReview:

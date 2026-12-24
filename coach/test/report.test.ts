@@ -16,7 +16,7 @@ describe("report build version and shop rendering", () => {
     const rawVersion = String(compat.game?.version ?? "").trim();
     const expected = rawVersion.startsWith("v") ? rawVersion : `v${rawVersion}`;
     expect(CURRENT_BUILD).toBe(expected);
-    expect(readCurrentBuild("/nonexistent/compatibility.json")).toBe("v0.113.1");
+    expect(readCurrentBuild("/nonexistent/compatibility.json")).toBe("v0.115.0");
     const tmp = mkdtempSync(path.join(os.tmpdir(), "sts2-compat-"));
     try {
       const custom = path.join(tmp, "compatibility.json");
@@ -240,6 +240,7 @@ describe("report build version and shop rendering", () => {
       { model: null, cost_usd: 0, seconds: 1, generated_at: "2026-12-18" },
     );
     expect(html).toContain("<td>21</td><td>商店</td><td>碰铃</td><td>离开商店</td><td></td><td>未判断</td>");
+    expect(html).toContain("评了 0 个决定，1 个没法评");
     expect(html).not.toContain("不应显示");
   });
 });

@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -169,6 +170,31 @@ def open_report_file(path: Path) -> None:
     webbrowser.open(resolved.as_uri())
 
 
+def _parse_coach_command(raw_cmd: str) -> List[str]:
+    """Split a coach CLI command string while safely stripping outer quotes on Windows."""
+    tokens = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    cleaned: List[str] = []
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
+            token = token[1:-1]
+        if token:
+            cleaned.append(token)
+    return cleaned
+
+
+def _resolve_coach_executable(exe: str) -> Optional[str]:
+    """Validate that the configured coach executable exists on disk or on PATH."""
+    candidate = Path(exe)
+    has_dir = candidate.is_absolute() or len(candidate.parts) > 1 or bool(candidate.drive)
+    if has_dir:
+        if candidate.is_file():
+            return str(candidate)
+        found = shutil.which(exe)
+        return found if found and Path(found).is_file() else None
+    found = shutil.which(exe)
+    return found if found else None
+
+
 def _maybe_launch_optional_coach_cli(run_path: Path, report_path: Path) -> bool:
     """Opt-in non-blocking hook for an external AI Coach CLI.
 
@@ -183,11 +209,19 @@ def _maybe_launch_optional_coach_cli(run_path: Path, report_path: Path) -> bool:
     if not raw_cmd:
         return False
     try:
-        argv = shlex.split(raw_cmd, posix=(os.name != "nt"))
+        argv = _parse_coach_command(raw_cmd)
         if not argv:
             return False
-        coach_out = report_path.with_name(f"{report_path.stem}-coach.html")
-        argv.extend([str(run_path), "-o", str(coach_out)])
+        resolved_exe = _resolve_coach_executable(argv[0])
+        if resolved_exe is None:
+            LOGGER.warning(
+                "Optional AI Coach CLI executable not found (%s); skipping launch.",
+                argv[0],
+            )
+            return False
+        argv[0] = resolved_exe
+        coach_out_dir = report_path.parent / "coach"
+        argv.extend([str(run_path), "--out", str(coach_out_dir)])
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.Popen(
             argv,

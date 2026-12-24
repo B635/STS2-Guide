@@ -806,12 +806,19 @@ export async function ask(ctx: AskContext, session: Session, question: string, o
     if (!verdict.parsed) answer.checks.critic_unparsed++;
     answer.checks.rewrite_critic = verdict.issues;
     onEvent({ type: "critic", stage: "rewrite", issues: verdict.issues });
-    for (const issue of verdict.issues) {
-      const hit = kept.filter((s) => quotes(issue, s));
-      if (hit.length === 0) unmatched++;
-      for (const s of hit) cut.add(s);
+    const criticParseFailed = !verdict.parsed || verdict.issues.some((i) => i.sentence === "[parse_error]");
+    if (criticParseFailed) {
+      // Fail-closed: never leak an unverified rewrite into answer.final when critic JSON parsing fails.
+      for (const s of kept) cut.add(s);
+      kept = [];
+    } else {
+      for (const issue of verdict.issues) {
+        const hit = kept.filter((s) => quotes(issue, s));
+        if (hit.length === 0) unmatched++;
+        for (const s of hit) cut.add(s);
+      }
+      kept = withoutCut(kept, cut);
     }
-    kept = withoutCut(kept, cut);
   }
   answer.checks.cut = [...cut].map((s) => s.trim());
   answer.final = kept.join("").trim();

@@ -189,6 +189,89 @@ class RunHistoryTests(unittest.TestCase):
         with self.assertRaises(RunHistoryError):
             replay_run(data, STARTER, "1")
 
+    def test_shop_recovers_class_cards_from_cards_gained_and_reconciles_transforms(self):
+        data = copy.deepcopy(run())
+        points = data["map_point_history"][0]
+        # Replace floor 3 with a shop whose next floor is an event (unknown),
+        # buying a class card (ANGER) and colorless card (PURITY), plus a transform.
+        points[2] = {
+            "map_point_type": "shop",
+            "player_stats": stats(
+                current_gold=15,
+                gold_spent=150,
+                card_choices=[choice("CLEAVE"), choice("SHRUG")],
+                cards_gained=[
+                    {"id": "CARD.ANGER", "current_upgrade_level": 1},
+                    {"id": "CARD.PURITY"},
+                    {"id": "CARD.BASH"},
+                ],
+                bought_colorless=["CARD.PURITY"],
+                cards_transformed=[{
+                    "original_card": {"id": "CARD.STRIKE", "floor_added_to_deck": 1},
+                    "final_card": {"id": "CARD.BASH"},
+                }],
+            ),
+            "rooms": [{"room_type": "shop", "turns_taken": 0}],
+        }
+        points[3] = {"map_point_type": "unknown", "player_stats": stats(), "rooms": []}
+        data["players"][0]["deck"] = [
+            {"id": "CARD.STRIKE", "floor_added_to_deck": 1},
+            {"id": "CARD.DEFEND", "floor_added_to_deck": 1},
+            {"id": "CARD.BASH", "floor_added_to_deck": 2},
+            {"id": "CARD.BASH", "floor_added_to_deck": 3},
+            {"id": "CARD.ANGER", "floor_added_to_deck": 3, "current_upgrade_level": 1},
+            {"id": "CARD.PURITY", "floor_added_to_deck": 3},
+        ]
+        result = replay_run(data, STARTER, "1")
+        self.assertEqual(result["problems"], [])
+        shop = next(d for d in result["decisions"] if d["kind"] == "shop")
+        # Transform result BASH is excluded; both class card ANGER+ and colorless PURITY are recovered.
+        self.assertEqual([(c["card"], c["upgrades"]) for c in shop["bought"]["cards"]], [("ANGER", 1), ("PURITY", 0)])
+        self.assertEqual(
+            [(c["card"], c["upgrades"]) for c in shop["offers"]["cards"]],
+            [("CLEAVE", 0), ("SHRUG", 0), ("ANGER", 1), ("PURITY", 0)],
+        )
+
+    def test_deck_key_catches_unrecorded_enchantments_and_amount_drift(self):
+        data = copy.deepcopy(run())
+        data["players"][0]["deck"][0]["enchantment"] = {"id": "ENCHANTMENT.SHARP", "amount": 2}
+        result = replay_run(data, STARTER, "1")
+        self.assertEqual(result["problems"], [])
+        self.assertTrue(any("unrecorded enchantments" in w for w in result["warnings"]))
+
+        # Recorded enchantment whose final amount drifted (e.g. growing GOOPY) also warns.
+        drifted = copy.deepcopy(run())
+        drifted["map_point_history"][0][2]["player_stats"][0]["cards_enchanted"] = [{
+            "card": {"id": "CARD.DEFEND", "enchantment": {"id": "ENCHANTMENT.GOOPY", "amount": 1}},
+            "enchantment": "ENCHANTMENT.GOOPY",
+        }]
+        drifted["players"][0]["deck"][1]["enchantment"] = {"id": "ENCHANTMENT.GOOPY", "amount": 4}
+        drift_result = replay_run(drifted, STARTER, "1")
+        self.assertEqual(drift_result["problems"], [])
+        self.assertTrue(any("unrecorded enchantments" in w for w in drift_result["warnings"]))
+
+    def test_dying_act_falls_back_to_top_level_acts_boss_pool(self):
+        data = copy.deepcopy(run())
+        data["win"] = False
+        data["acts"] = ["ACT.HIVE"]
+        # Drop the boss point so the act ends early on floor 4.
+        data["map_point_history"][0] = data["map_point_history"][0][:-1]
+        result = replay_run(
+            data,
+            STARTER,
+            "1",
+            act_bosses={"HIVE": ["THE_INSATIABLE_BOSS", "KNOWLEDGE_DEMON_BOSS", "KAISER_CRAB_BOSS"]},
+        )
+        self.assertEqual(result["problems"], [])
+        ctx = result["situations"][0]["scoring_view"]["map_context"]
+        self.assertEqual(
+            ctx["boss_encounter_ids"],
+            ["THE_INSATIABLE_BOSS", "KNOWLEDGE_DEMON_BOSS", "KAISER_CRAB_BOSS"],
+        )
+        self.assertEqual(ctx["boss_node_ids"], ["4:0"])
+        self.assertEqual(ctx["nodes"][-1]["kind"], "BOSS")
+        self.assertEqual(ctx["nodes"][-2]["edges"], ["4:0"])
+
 
 if __name__ == "__main__":
     unittest.main()

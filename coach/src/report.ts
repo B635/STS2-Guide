@@ -56,16 +56,19 @@ if (copy) copy.addEventListener("click", async () => {
 `;
 }
 
-const FALLBACK_BUILD = "v0.113.1";
+const FALLBACK_BUILD = "v0.115.0";
 
-export function readCurrentBuild(compatPath = path.join(REPO_ROOT, "packaging", "compatibility.json")): string {
+export function readCurrentBuild(
+  compatPath = path.join(REPO_ROOT, "packaging", "compatibility.json"),
+  fallback = FALLBACK_BUILD,
+): string {
   try {
     const raw = JSON.parse(readFileSync(compatPath, "utf-8")) as { game?: { version?: unknown } };
     const version = typeof raw.game?.version === "string" ? raw.game.version.trim() : "";
-    if (!version) return FALLBACK_BUILD;
+    if (!version) return fallback;
     return version.startsWith("v") ? version : `v${version}`;
   } catch {
-    return FALLBACK_BUILD;
+    return fallback;
   }
 }
 
@@ -153,13 +156,6 @@ export function renderReport(pre: Prepass, explained: FlagResult[], summary: Sum
   const shown = pre.flags.filter((d) => d.evidence_grade !== "C" && results.get(d.id)?.status === "verified");
   const dropped = explained.filter((r) => r.status !== "verified").map((r) => r.flag);
   const rate = s.agreement.rate === null ? "-" : `${Math.round(s.agreement.rate * 100)}%`;
-  const skippedCount = Object.values(s.decisions_skipped).reduce((a, b) => a + b, 0);
-  const scoredCount = Object.values(s.decisions_scored).reduce((a, b) => a + b, 0);
-  const versionNote =
-    s.build_id && s.build_id !== CURRENT_BUILD
-      ? `<p class="note">这局是 ${esc(s.build_id)} 版打的，引擎数据是 ${CURRENT_BUILD} 版，个别卡牌数值可能已经改过。</p>`
-      : "";
-  const notShown = s.tier1.length - pre.flags.length;
   const ec =
     s.evidence_counts ??
     (pre.decisions.decisions.some((d) => d.evidence_grade) || pre.decisions.skipped.some((x) => x.evidence_grade)
@@ -169,6 +165,13 @@ export function renderReport(pre: Prepass, explained: FlagResult[], summary: Sum
           C: pre.decisions.decisions.filter((d) => d.evidence_grade === "C").length + pre.decisions.skipped.length,
         }
       : undefined);
+  const scoredCount = ec ? ec.A + ec.B : Object.values(s.decisions_scored).reduce((a, b) => a + b, 0);
+  const skippedCount = ec ? ec.C : Object.values(s.decisions_skipped).reduce((a, b) => a + b, 0);
+  const versionNote =
+    s.build_id && s.build_id !== CURRENT_BUILD
+      ? `<p class="note">这局是 ${esc(s.build_id)} 版打的，引擎数据是 ${CURRENT_BUILD} 版，个别卡牌数值可能已经改过。</p>`
+      : "";
+  const notShown = s.tier1.length - pre.flags.length;
   const evidenceLine = ec
     ? `<p class="meta">证据分级：${evidenceBadge("A", "可准确还原并完整计分")}${ec.A} · ${evidenceBadge("B", "估算价/机制缺口/低置信度，仅供参考")}${ec.B} · ${evidenceBadge("C", "未评分或缺少关键状态，不作失误评价")}${ec.C}</p>`
     : "";

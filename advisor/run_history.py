@@ -13,9 +13,11 @@ match the deck the file ends with is rejected rather than repaired.
 from __future__ import annotations
 
 import collections
+import functools
 import json
+import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
 FIGHT_POINTS = frozenset({"monster", "elite", "boss"})
 NODE_KINDS = {
@@ -47,15 +49,23 @@ def _entry(card: Mapping) -> dict:
 
 
 def _remove(deck: List[dict], card: Mapping, warnings: List[str], floor: int) -> Optional[dict]:
-    """Take out the copy the record names: same upgrade level when it says
-    one, else any copy of that card."""
+    """Take out the copy the record names: exact match (upgrade + enchantment)
+    first, then same upgrade level, else any copy of that card."""
 
     wanted = _entry(card)
     card_id = wanted["card"]
+    exact_full = [
+        i for i, entry in enumerate(deck)
+        if entry["card"] == card_id
+        and entry["upgrades"] == wanted["upgrades"]
+        and entry.get("enchantment") == wanted["enchantment"]
+        and entry.get("enchantment_amount") == wanted["enchantment_amount"]
+    ]
     exact = [i for i, entry in enumerate(deck) if entry["card"] == card_id and entry["upgrades"] == wanted["upgrades"]]
     loose = [i for i, entry in enumerate(deck) if entry["card"] == card_id]
-    if exact or loose:
-        return deck.pop((exact or loose)[0])
+    match = exact_full or exact or loose
+    if match:
+        return deck.pop(match[0])
     # The file did not record when this card arrived (an event or a relic):
     # the decks before this floor lack it.
     warnings.append(f"floor {floor}: {card_id} left the deck but its arrival was not recorded")
@@ -63,7 +73,10 @@ def _remove(deck: List[dict], card: Mapping, warnings: List[str], floor: int) ->
 
 
 def _deck_key(deck: Iterable[Mapping]) -> collections.Counter:
-    return collections.Counter((entry["card"], entry["upgrades"]) for entry in deck)
+    return collections.Counter(
+        (entry["card"], entry["upgrades"], entry.get("enchantment"), entry.get("enchantment_amount"))
+        for entry in deck
+    )
 
 
 def _state_deck(deck: Iterable[Mapping]) -> List[dict]:
@@ -104,12 +117,81 @@ SKIP_CANDIDATE = {
 }
 
 
-def _act_map(points: List[Mapping], index: int, act_number: int) -> dict:
+@functools.lru_cache(maxsize=1)
+def _default_act_bosses() -> Dict[str, tuple]:
+    """Read act -> boss encounter IDs from the local catalog when available."""
+
+    roots = []
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        roots.append(Path(bundle_root))
+    roots.append(Path(__file__).resolve().parents[1])
+    for root in roots:
+        knowledge_path = root / "data" / "knowledge.json"
+        if not knowledge_path.is_file():
+            continue
+        try:
+            data = json.loads(knowledge_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        mapping: Dict[str, tuple] = {}
+        for act in data.get("acts") or ():
+            if not isinstance(act, Mapping) or not act.get("id"):
+                continue
+            bosses = tuple(dict.fromkeys(bare_id(b) for b in act.get("bosses") or () if b))
+            if bosses:
+                mapping[bare_id(act["id"])] = bosses
+        if mapping:
+            return mapping
+    return {}
+
+
+def _fallback_act_boss_ids(
+    run: Mapping,
+    act_index: int,
+    act_bosses: Optional[Mapping[str, Sequence[str]]] = None,
+) -> List[str]:
+    """Resolve an act's boss encounter IDs from top-level ``run['acts']``."""
+
+    acts = run.get("acts") or ()
+    if act_index < 0 or act_index >= len(acts):
+        return []
+    entry = acts[act_index]
+    if isinstance(entry, Mapping):
+        for key in ("boss_encounter_ids", "bosses"):
+            values = entry.get(key)
+            if isinstance(values, (list, tuple)):
+                direct = list(dict.fromkeys(bare_id(v) for v in values if v))
+                if direct:
+                    return direct
+        for key in ("boss_encounter_id", "boss_id", "boss"):
+            val = entry.get(key)
+            if val:
+                return [bare_id(val)]
+        act_id = bare_id(entry.get("id") or entry.get("act_id") or "")
+    else:
+        act_id = bare_id(entry)
+    if not act_id:
+        return []
+    table = act_bosses if act_bosses is not None else _default_act_bosses()
+    raw = table.get(act_id) or table.get(act_id.upper()) or ()
+    return list(dict.fromkeys(bare_id(b) for b in raw if b))
+
+
+def _act_map(
+    points: List[Mapping],
+    index: int,
+    act_number: int,
+    fallback_boss_ids: Sequence[str] = (),
+) -> dict:
     """The act as the player walked it: one node per visited point.
 
     The history holds the path taken, not the whole map, so the fights ahead
     are the ones that were really fought. A question-mark room keeps the kind
-    the player saw (EVENT), whatever it turned out to hold.
+    the player saw (EVENT), whatever it turned out to hold. When an act ended
+    before reaching its boss node, ``fallback_boss_ids`` from top-level
+    ``acts`` supplies the act's boss encounter IDs and a terminal boss node so
+    dying-act decisions remain scorable.
     """
 
     nodes = []
@@ -126,16 +208,35 @@ def _act_map(points: List[Mapping], index: int, act_number: int) -> dict:
         for row in boss_rows for room in points[row].get("rooms") or ()
         if room.get("room_type") == "boss" and room.get("model_id")
     ]
+    boss_node_ids = [f"{row}:0" for row in boss_rows][-1:]
+    resolved_boss_ids = boss_ids[-1:]
+    if not resolved_boss_ids and fallback_boss_ids:
+        resolved_boss_ids = list(dict.fromkeys(bare_id(b) for b in fallback_boss_ids if b))
+        if resolved_boss_ids and not boss_node_ids:
+            boss_row = len(nodes)
+            if nodes:
+                nodes[-1]["edges"] = [f"{boss_row}:0"]
+            nodes.append({
+                "node_id": f"{boss_row}:0", "kind": "BOSS",
+                "row": boss_row, "col": 0, "edges": [], "label": "boss",
+            })
+            boss_node_ids = [f"{boss_row}:0"]
     return {
         "map_name": f"Act_{act_number}", "player_row": index, "nodes": nodes,
         "node_count": len(nodes), "current_node_id": f"{index}:0", "origin_node_id": f"{index}:0",
-        "available_next_node_ids": [f"{index + 1}:0"] if index + 1 < len(points) else [],
-        "boss_node_ids": [f"{row}:0" for row in boss_rows][-1:],
-        "boss_encounter_ids": boss_ids[-1:],
+        "available_next_node_ids": [f"{index + 1}:0"] if index + 1 < len(nodes) else [],
+        "boss_node_ids": boss_node_ids,
+        "boss_encounter_ids": resolved_boss_ids,
     }
 
 
-def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict:
+def replay_run(
+    run: Mapping,
+    starting_deck: Iterable[str],
+    run_key: str,
+    *,
+    act_bosses: Optional[Mapping[str, Sequence[str]]] = None,
+) -> dict:
     """Replay one single-player run.
 
     Returns ``{"situations": [...], "fights": [...], "problems": [...],
@@ -207,6 +308,7 @@ def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict
     floor = 0
     shop_removals = 0   # removals bought so far: each raises the next one's price
     for act_index, points in enumerate(run.get("map_point_history") or ()):
+        fallback_boss_ids = _fallback_act_boss_ids(run, act_index, act_bosses)
         for index, point in enumerate(points):
             floor += 1
             stats = (point.get("player_stats") or [{}])[0]
@@ -269,7 +371,7 @@ def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict
                     "candidates": [*candidates, SKIP_CANDIDATE],
                     "decision": {"can_skip": True, "can_reroll": False, "reward_source": "CARD"},
                     "decision_parent": None,
-                    "map_context": _act_map(points, index, act_index + 1),
+                    "map_context": _act_map(points, index, act_index + 1, fallback_boss_ids),
                 }
 
             # One ordinary reward: three (or four) cards, at most one taken.
@@ -314,18 +416,52 @@ def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict
                 })
             if kind == "shop":
                 # What was on sale and what was bought. The record has no
-                # prices; colorless cards appear only when bought.
-                bought_cards = [_entry(c["card"]) for c in stats.get("card_choices") or () if c.get("was_picked")]
+                # prices; STS2 removes bought cards from ``card_choices`` and
+                # records them in ``cards_gained`` (colorless cards also appear
+                # in ``bought_colorless``).
+                offer_cards = [_entry(c["card"]) for c in stats.get("card_choices") or ()]
+                picked_cards = [_entry(c["card"]) for c in stats.get("card_choices") or () if c.get("was_picked")]
+                colorless_bought = [bare_id(c) for c in stats.get("bought_colorless") or ()]
+                transformed_counts = collections.Counter(
+                    bare_id(c["final_card"]["id"])
+                    for c in stats.get("cards_transformed") or ()
+                    if isinstance(c, Mapping)
+                    and isinstance(c.get("final_card"), Mapping)
+                    and c["final_card"].get("id")
+                )
+                picked_counts = collections.Counter(
+                    (c["card"], c["upgrades"], c["enchantment"], c["enchantment_amount"])
+                    for c in picked_cards
+                )
+                recovered_cards: List[dict] = []
+                for raw_card in stats.get("cards_gained") or ():
+                    entry = _entry(raw_card)
+                    card_id = entry["card"]
+                    if transformed_counts[card_id] > 0:
+                        transformed_counts[card_id] -= 1
+                        continue
+                    key = (card_id, entry["upgrades"], entry["enchantment"], entry["enchantment_amount"])
+                    if picked_counts[key] > 0:
+                        picked_counts[key] -= 1
+                        continue
+                    recovered_cards.append(entry)
+                bought_cards = [*picked_cards, *recovered_cards]
+                bought_card_counts = collections.Counter(c["card"] for c in bought_cards)
+                for card_id, extra_count in (collections.Counter(colorless_bought) - bought_card_counts).items():
+                    for _ in range(extra_count):
+                        entry = {"card": card_id, "upgrades": 0, "enchantment": None, "enchantment_amount": None}
+                        bought_cards.append(entry)
+                        recovered_cards.append(entry)
                 decisions.append({
                     **common, "kind": "shop",
                     "offers": {
-                        "cards": [_entry(c["card"]) for c in stats.get("card_choices") or ()],
+                        "cards": [*offer_cards, *recovered_cards],
                         "relics": [bare_id(r["choice"]) for r in stats.get("relic_choices") or ()],
                         "potions": [bare_id(p["choice"]) for p in stats.get("potion_choices") or ()],
                     },
                     "bought": {
                         "cards": bought_cards,
-                        "colorless": [bare_id(c) for c in stats.get("bought_colorless") or ()],
+                        "colorless": colorless_bought,
                         "relics": [bare_id(r) for r in stats.get("bought_relics") or ()],
                         "potions": [bare_id(p) for p in stats.get("bought_potions") or ()],
                         "removed": [_entry(c) for c in removed],
@@ -381,7 +517,16 @@ def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict
             for change in stats.get("cards_enchanted") or ():
                 card = _entry(change["card"])
                 target = next(
-                    (entry for entry in deck if entry["card"] == card["card"] and not entry["enchantment"]), None,
+                    (
+                        entry for entry in deck
+                        if entry["card"] == card["card"]
+                        and entry["upgrades"] == card["upgrades"]
+                        and not entry["enchantment"]
+                    ),
+                    None,
+                ) or next(
+                    (entry for entry in deck if entry["card"] == card["card"] and not entry["enchantment"]),
+                    None,
                 )
                 if target is not None:
                     target["enchantment"] = card["enchantment"] or bare_id(change.get("enchantment"))
@@ -402,10 +547,23 @@ def replay_run(run: Mapping, starting_deck: Iterable[str], run_key: str) -> dict
             f"extra {dict(cards - final_cards)}"
         )
     elif _deck_key(deck) != _deck_key(final):
-        # Same cards, different upgrade levels: an upgrade the file did not
-        # record (a relic or an event). Its moment is unknown, so the decks
-        # keep the card not upgraded.
-        warnings.append(f"unrecorded upgrades: {dict(_deck_key(final) - _deck_key(deck))}")
+        # Same cards, different upgrade levels or enchantments: a change the
+        # file did not record (a relic, an event, or a growing enchantment).
+        diff = dict(_deck_key(final) - _deck_key(deck))
+        upgrades_differ = (
+            collections.Counter((e["card"], e["upgrades"]) for e in deck)
+            != collections.Counter((e["card"], e["upgrades"]) for e in final)
+        )
+        enchantments_differ = (
+            collections.Counter((e["card"], e.get("enchantment"), e.get("enchantment_amount")) for e in deck)
+            != collections.Counter((e["card"], e.get("enchantment"), e.get("enchantment_amount")) for e in final)
+        )
+        if upgrades_differ and enchantments_differ:
+            warnings.append(f"unrecorded upgrades/enchantments: {diff}")
+        elif enchantments_differ:
+            warnings.append(f"unrecorded enchantments: {diff}")
+        else:
+            warnings.append(f"unrecorded upgrades: {diff}")
     return {
         "situations": situations, "fights": fights, "decisions": decisions,
         "problems": problems, "warnings": warnings,

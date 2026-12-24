@@ -218,8 +218,9 @@ export async function investigate(
     flag, status: "dropped", errors: [], evidence, toolCalls: 0, repairs: 0,
     usage: { prompt_tokens: 0, completion_tokens: 0, cost_usd: 0, llm_calls: 0 },
   };
+  const allowedTools = new Set([...AGENT_TOOLS].filter((name) => canWhatIf || name !== "what_if"));
   const tools = [
-    ...ctx.tools.filter((t) => AGENT_TOOLS.has(t.name) && (canWhatIf || t.name !== "what_if")).map(toOpenAiTool),
+    ...ctx.tools.filter((t) => allowedTools.has(t.name)).map(toOpenAiTool),
     SUBMIT_TOOL,
   ];
   const focus = options.focus ? `\n玩家的问题：${options.focus}\n结论要能帮助回答这个问题。` : "";
@@ -284,6 +285,11 @@ export async function investigate(
         if (result.repairs >= REPAIRS) return result;
         result.repairs++;
         reply({ rejected: true, errors, instruction: "fix these and call submit_finding again" });
+        continue;
+      }
+      if (!allowedTools.has(call.function.name)) {
+        ctx.trace.event("tool.blocked", flag, { tool: call.function.name, args });
+        reply({ error: `tool ${call.function.name} is not allowed; allowed tools: ${[...allowedTools, SUBMIT].join(", ")}` });
         continue;
       }
       if (result.toolCalls >= MAX_TOOL_CALLS) {

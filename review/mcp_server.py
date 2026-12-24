@@ -25,7 +25,7 @@ from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
 
 from review import tools  # noqa: E402
 from review.engine import Engine  # noqa: E402
-from review.run_review import ReviewError, RunReview, review_file  # noqa: E402
+from review.run_review import MAX_RUN_FILE_BYTES, ReviewError, RunReview, review_file, validate_run_path  # noqa: E402
 
 mcp = FastMCP(
     "sts2-review",
@@ -49,18 +49,24 @@ def _review(run_id: str) -> RunReview:
     return review
 
 
-def _call(function, *args):
+def _call(function, *args, **kwargs):
     try:
-        return function(*args)
+        return function(*args, **kwargs)
     except ReviewError as exc:
         raise ToolError(str(exc)) from None
+
+
+def _validate_run_path(raw_path: str) -> Path:
+    """Validate that ``raw_path`` points to an existing regular ``.run`` file within the size cap."""
+    return _call(validate_run_path, raw_path, max_bytes=MAX_RUN_FILE_BYTES)
 
 
 @mcp.tool()
 def review_run(path: str) -> dict:
     """Load one finished single-player .run file and score it. Returns the run summary,
     including the strict flags (tier1, largest gap first) and the other disagreements (tier2)."""
-    review = _call(review_file, _get_engine(), Path(path))
+    validated = _validate_run_path(path)
+    review = _call(review_file, _get_engine(), validated)
     _reviews[review.run_key] = review
     return review.summary()
 

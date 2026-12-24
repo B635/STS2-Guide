@@ -1,12 +1,17 @@
 import copy
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from advisor.run_history import load_run
+from realtime import post_run_review
 from review import html_report, tools
 from review.engine import Engine, restore_icons
 from review.run_review import (
+    EXTRA_REST_OPTION_RELICS,
+    MAX_RUN_FILE_BYTES,
     STRICT_GAP,
     ReviewError,
     RunReview,
@@ -15,6 +20,7 @@ from review.run_review import (
     _tier,
     is_grade_a_allowed_shared_gap,
     review_file,
+    validate_run_path,
 )
 
 
@@ -190,6 +196,199 @@ class EvidenceGradeTests(unittest.TestCase):
                 self.assertEqual(rec["tier"], 2)
                 self.assertNotEqual(rec["tier"], 1)
 
+    def test_replay_warnings_and_extra_rest_option_relics_never_get_grade_a(self):
+        warned = self._record(replay_warnings=["unrecorded enchantments: {('DEFEND', 0, 'GOOPY', 5): 1}"])
+        _grade(warned)
+        self.assertEqual(warned["evidence_grade"], "B")
+        self.assertIn("历史回放", warned["evidence_reason"])
+        self.assertEqual(warned["tier"], 2)
+
+        for relic in sorted(EXTRA_REST_OPTION_RELICS):
+            with self.subTest(relic=relic):
+                rest = self._record(
+                    id="F07-rest",
+                    kind="rest",
+                    engine_top="rest:HEAL",
+                    chosen="rest:SMITH",
+                    note=f"extra_rest_options:{relic}",
+                    options=[
+                        {"id": "rest:HEAL", "deck_score": 40.0, "fully_scored": True, "gaps": []},
+                        {"id": "rest:SMITH", "deck_score": 35.0, "fully_scored": True, "gaps": []},
+                    ],
+                )
+                _grade(rest)
+                self.assertEqual(rest["evidence_grade"], "B")
+                self.assertIn("篝火存在未建模额外遗物选项", rest["evidence_reason"])
+                self.assertIn(relic, rest["evidence_reason"])
+                self.assertEqual(rest["tier"], 2)
+                disclosure = html_report._render_unscored_disclosure(rest)
+                self.assertIn("篝火未建模额外遗物选项", disclosure)
+                self.assertIn(relic, disclosure)
+
+    def test_bought_unscored_is_always_grade_c_even_when_engine_top_is_not_leave(self):
+        shop = self._record(
+            id="F03-shop",
+            kind="shop",
+            engine_top="card:1:GRAVE_WARDEN",
+            chosen="bought_unscored",
+            bought=[],
+            bought_unscored=1,
+            buy_or_leave_agree=True,
+            tier=0,
+            gap=None,
+            options=[
+                {"id": "card:1:GRAVE_WARDEN", "deck_score": 48.0, "fully_scored": True, "gaps": []},
+                {"id": "leave", "deck_score": 40.0, "fully_scored": True, "gaps": []},
+            ],
+        )
+        _grade(shop)
+        self.assertEqual(shop["evidence_grade"], "C")
+        self.assertIsNone(shop["tier"])
+        self.assertIsNone(shop["gap"])
+        self.assertIsNone(shop["buy_or_leave_agree"])
+
+        mixed_shop = self._record(
+            id="F44-shop",
+            kind="shop",
+            engine_top="card:1:GRAVE_WARDEN",
+            chosen="removal",
+            bought=["removal"],
+            bought_unscored=1,
+            buy_or_leave_agree=True,
+            tier=0,
+            gap=2.0,
+            options=[
+                {"id": "card:1:GRAVE_WARDEN", "deck_score": 48.0, "fully_scored": True, "gaps": []},
+                {"id": "removal", "deck_score": 46.0, "fully_scored": True, "gaps": []},
+            ],
+        )
+        _grade(mixed_shop)
+        self.assertEqual(mixed_shop["evidence_grade"], "C")
+        self.assertIsNone(mixed_shop["tier"])
+        self.assertIsNone(mixed_shop["gap"])
+        self.assertIsNone(mixed_shop["buy_or_leave_agree"])
+
+
+class McpSandboxAndLauncherUnitTests(unittest.TestCase):
+    def test_mcp_validate_run_path_enforces_extension_regular_file_and_size_cap(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            valid = root / "valid.run"
+            valid.write_text("{}", encoding="utf-8")
+            self.assertEqual(validate_run_path(str(valid)), valid.resolve())
+
+            txt = root / "secrets.txt"
+            txt.write_text("nope", encoding="utf-8")
+            with self.assertRaisesRegex(ReviewError, r"\.run"):
+                validate_run_path(str(txt))
+
+            with self.assertRaisesRegex(ReviewError, "not found"):
+                validate_run_path(str(root / "missing.run"))
+
+            fake_dir = root / "dir.run"
+            fake_dir.mkdir()
+            with self.assertRaisesRegex(ReviewError, "regular"):
+                validate_run_path(str(fake_dir))
+
+            with self.assertRaisesRegex(ReviewError, "non-empty"):
+                validate_run_path("   ")
+
+            oversized = root / "huge.run"
+            oversized.write_bytes(b"0" * 32)
+            self.assertGreater(MAX_RUN_FILE_BYTES, 32)
+            with self.assertRaisesRegex(ReviewError, "size limit"):
+                validate_run_path(str(oversized), max_bytes=16)
+
+    def test_post_run_coach_cli_parses_windows_quotes_uses_double_dash_out_and_checks_binary(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            spaced = root / "Program Files" / "Coach CLI"
+            spaced.mkdir(parents=True)
+            exe = spaced / "coach.exe"
+            exe.write_text("", encoding="utf-8")
+            run_path = root / "12345.run"
+            report_path = root / "reviews" / "STS2-赛后复盘-12345.html"
+
+            self.assertEqual(
+                post_run_review._parse_coach_command(f'"{exe}" review --no-llm'),
+                [str(exe), "review", "--no-llm"],
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {"STS2_GUIDE_ENABLE_AI_COACH": "1", "STS2_GUIDE_COACH_CMD": f'"{exe}" review'},
+                    clear=False,
+                ),
+                patch("realtime.post_run_review.subprocess.Popen") as popen_mock,
+            ):
+                launched = post_run_review._maybe_launch_optional_coach_cli(run_path, report_path)
+            self.assertTrue(launched)
+            popen_mock.assert_called_once()
+            argv = popen_mock.call_args.args[0]
+            self.assertEqual(argv, [str(exe), "review", str(run_path), "--out", str(report_path.parent / "coach")])
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "STS2_GUIDE_ENABLE_AI_COACH": "1",
+                        "STS2_GUIDE_COACH_CMD": f'"{spaced / "does-not-exist.exe"}" review',
+                    },
+                    clear=False,
+                ),
+                patch("realtime.post_run_review.subprocess.Popen") as popen_missing,
+            ):
+                launched_missing = post_run_review._maybe_launch_optional_coach_cli(run_path, report_path)
+            self.assertFalse(launched_missing)
+            popen_missing.assert_not_called()
+
+    def test_what_if_rejects_repeated_upgrade_and_remove_without_duplicating_cards(self):
+        class StubCatalog:
+            @staticmethod
+            def name(_kind, cid):
+                return cid
+
+        class StubReview:
+            def __init__(self, deck):
+                self.offered = [(1, "ANGER")]
+                self.engine = type("E", (), {"upgradable": {"BASH": True, "STRIKE": True}, "catalog": StubCatalog()})()
+                self._dec = type(
+                    "D",
+                    (),
+                    {
+                        "id": "F05-card",
+                        "kind": "card_reward",
+                        "floor": 5,
+                        "act": 1,
+                        "view": {"state": {"deck": deck}},
+                        "record": {},
+                    },
+                )()
+
+            def decision(self, _did):
+                return self._dec
+
+        single_bash = [
+            {
+                "card": "BASH", "count": 1, "upgrades": 0,
+                "enchantment": None, "enchantment_amount": None,
+                "affliction": None, "affliction_amount": None,
+            },
+        ]
+        stub = StubReview(single_bash)
+        with self.assertRaisesRegex(ReviewError, "no unupgraded BASH"):
+            tools.what_if(
+                stub,
+                "F05-card",
+                [{"operation": "upgrade", "card": "BASH"}, {"operation": "upgrade", "card": "BASH"}],
+            )
+        with self.assertRaisesRegex(ReviewError, "no BASH"):
+            tools.what_if(
+                stub,
+                "F05-card",
+                [{"operation": "remove", "card": "BASH"}, {"operation": "remove", "card": "BASH"}],
+            )
+
 
 class RunReviewTests(unittest.TestCase):
     """One real v0.111.0 run (the developer's own, committed as an evaluation run)."""
@@ -209,9 +408,15 @@ class RunReviewTests(unittest.TestCase):
         summary = self.review.summary()
         self.assertEqual(summary["character"], "NECROBINDER")
         self.assertEqual(summary["build_id"], "v0.111.0")
-        self.assertEqual(dict(summary["decisions_scored"]), {"card_reward": 8, "rest": 3, "shop": 1})
-        # Act 2 of a lost run: the walked map never reached its boss, so there is nothing to score against.
-        self.assertEqual(dict(summary["decisions_skipped"]), {"no_boss": 5})
+        # Dying Act 2 falls back to top-level acts boss pool instead of discarding as no_boss.
+        self.assertEqual(dict(summary["decisions_skipped"]), {})
+        self.assertEqual(
+            sum(summary["decisions_scored"].values()),
+            summary["evidence_counts"]["A"] + summary["evidence_counts"]["B"],
+        )
+        self.assertGreaterEqual(summary["decisions_scored"]["card_reward"], 13)
+        self.assertEqual(summary["decisions_scored"]["rest"], 3)
+        self.assertEqual(summary["decisions_scored"]["shop"], 1)
         self.assertEqual(summary["tier1"], ["F15-card", "F09-card", "F02-card"])
 
     def test_tier_one_flags_meet_every_condition(self):
@@ -247,11 +452,13 @@ class RunReviewTests(unittest.TestCase):
             if rec["tier"] == 1:
                 self.assertEqual(rec["evidence_grade"], "A")
 
-        # 1791820890 F03-shop: unjudged purchase -> Grade C.
+        # 1791820890 F03-shop: class card RICOCHET is now recovered from cards_gained
+        # even though floor 4 is an event (unknown), yielding Grade B (not Grade C).
         other = review_file(self.engine, UNSCORED_SHOP_RUN)
         f03 = other.decision("F03-shop").record
-        self.assertEqual(f03["evidence_grade"], "C")
-        self.assertIn("不作失误评价", f03["evidence_reason"])
+        self.assertEqual(f03["bought_unscored"], 0)
+        self.assertIn("card:6:RICOCHET", f03["bought"])
+        self.assertEqual(f03["evidence_grade"], "B")
 
     def test_gaps_leave_out_the_pick_margin(self):
         record = self.review.decision("F15-card").record
@@ -304,35 +511,73 @@ class RunReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ReviewError, "single-player"):
             RunReview(self.engine, multiplayer, "x")
 
-    def test_shop_chosen_preserves_actual_purchase_when_buy_or_leave_agrees(self):
-        # In-memory clone of 1791474137 F03-shop with an offer the engine recommends
-        # buying (GRAVE_WARDEN replaces SOW, whose v0.115.0 cost change moved the
-        # unmodified fixture's top pick to leave), while the player only bought an
-        # unscored item: buy-or-leave agrees, chosen stays faithful to the purchase.
+    def test_shop_recovers_class_card_and_closes_bought_unscored_grade_b_leak(self):
+        # 1791474137 F03-shop has floor 4 = unknown (event): class card HAUNT is now
+        # recovered directly from cards_gained instead of dropping into bought_unscored.
+        f03_real = self.review.decision("F03-shop").record
+        self.assertEqual(f03_real["bought_unscored"], 0)
+        self.assertEqual(f03_real["bought"], ["card:6:HAUNT"])
+        self.assertEqual(f03_real["chosen"], "card:6:HAUNT")
+        self.assertEqual(f03_real["evidence_grade"], "B")
+
+        # When a player genuinely buys an unscored offer (unknown/unpriceable item),
+        # it MUST stay Grade C with tier=None and buy_or_leave_agree=None even when
+        # engine_top != "leave" — never leaking into Grade B / agree_override=True.
         buy_run = copy.deepcopy(load_run(RUN))
-        buy_run["map_point_history"][0][2]["player_stats"][0]["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
-        buy_review = RunReview(self.engine, buy_run, "1791474137-buy")
+        shop_stats = buy_run["map_point_history"][0][2]["player_stats"][0]
+        shop_stats["card_choices"][1]["card"]["id"] = "CARD.GRAVE_WARDEN"
+        shop_stats["cards_gained"] = []
+        shop_stats["bought_relics"] = ["RELIC.UNMODELED_SHOP_ITEM"]
+        buy_run["players"][0]["deck"] = [
+            c for c in buy_run["players"][0]["deck"] if c["id"] != "CARD.HAUNT"
+        ]
+        buy_review = RunReview(self.engine, buy_run, "1791474137-unscored-buy")
         unscored_shop = buy_review.decision("F03-shop").record
         self.assertEqual(unscored_shop["engine_top"], "card:1:GRAVE_WARDEN")
         self.assertEqual(unscored_shop["bought"], [])
-        self.assertGreater(unscored_shop["bought_unscored"], 0)
+        self.assertEqual(unscored_shop["bought_unscored"], 1)
         self.assertEqual(unscored_shop["chosen"], "bought_unscored")
-        self.assertNotEqual(unscored_shop["chosen"], unscored_shop["engine_top"])
-        self.assertIs(unscored_shop["buy_or_leave_agree"], True)
-        self.assertEqual(unscored_shop["tier"], 0)
+        self.assertEqual(unscored_shop["evidence_grade"], "C")
+        self.assertIsNone(unscored_shop["buy_or_leave_agree"])
+        self.assertIsNone(unscored_shop["tier"])
         self.assertIsNone(unscored_shop["gap"])
+        self.assertIn("choice_not_scored", unscored_shop["not_strict_because"])
+        # Grade C shop is strictly excluded from summary["decisions_scored"] and html_report 已评分.
+        summary = buy_review.summary()
+        self.assertEqual(summary["decisions_scored"].get("shop", 0), 0)
+        doc = html_report.render_review_html(buy_review)
+        expected_scored = sum(summary["decisions_scored"].values())
+        self.assertIn(f"已评分 {expected_scored} 项", doc)
 
-        # Unmodified 1791474137 & 1791820890 F03-shop: engine recommends leave,
-        # player bought an unscored item -> unjudged, faithful chosen.
-        for review_obj in (self.review, review_file(self.engine, UNSCORED_SHOP_RUN)):
-            f03 = review_obj.decision("F03-shop").record
-            self.assertEqual(f03["engine_top"], "leave")
-            self.assertEqual(f03["bought"], [])
-            self.assertGreater(f03["bought_unscored"], 0)
-            self.assertEqual(f03["chosen"], "bought_unscored")
-            self.assertIsNone(f03["buy_or_leave_agree"])
-            self.assertIsNone(f03["tier"])
-            self.assertEqual(f03["not_strict_because"], ["choice_not_scored"])
+        # Unscored purchase when engine_top == "leave" also stays Grade C unjudged.
+        leave_run = copy.deepcopy(load_run(RUN))
+        leave_stats = leave_run["map_point_history"][0][2]["player_stats"][0]
+        leave_stats["cards_gained"] = []
+        leave_stats["bought_relics"] = ["RELIC.UNMODELED_SHOP_ITEM"]
+        leave_run["players"][0]["deck"] = [
+            c for c in leave_run["players"][0]["deck"] if c["id"] != "CARD.HAUNT"
+        ]
+        leave_review = RunReview(self.engine, leave_run, "1791474137-unscored-leave")
+        f03_leave = leave_review.decision("F03-shop").record
+        self.assertEqual(f03_leave["engine_top"], "leave")
+        self.assertEqual(f03_leave["chosen"], "bought_unscored")
+        self.assertEqual(f03_leave["evidence_grade"], "C")
+        self.assertIsNone(f03_leave["buy_or_leave_agree"])
+        self.assertIsNone(f03_leave["tier"])
+        self.assertEqual(f03_leave["not_strict_because"], ["choice_not_scored"])
+
+    def test_extra_rest_option_relic_downgrades_rest_and_renders_in_html_report(self):
+        shovel_run = copy.deepcopy(load_run(RUN))
+        shovel_run["players"][0]["relics"].append({"id": "RELIC.SHOVEL", "floor_added_to_deck": 1})
+        shovel_review = RunReview(self.engine, shovel_run, "1791474137-shovel")
+        f07 = shovel_review.decision("F07-rest").record
+        self.assertEqual(f07["evidence_grade"], "B")
+        self.assertIn("篝火存在未建模额外遗物选项", f07["evidence_reason"])
+        self.assertIn("SHOVEL", f07["evidence_reason"])
+        self.assertEqual(f07["note"], "extra_rest_options:SHOVEL")
+        doc = html_report.render_review_html(shovel_review)
+        self.assertIn("篝火存在未建模额外遗物选项", doc)
+        self.assertIn("含额外篝火遗物", doc)
 
     def test_catalog_card_restores_stars_and_energy_icons_for_base_and_upgrade(self):
         big_bang = self.engine.catalog.card("BIG_BANG")
@@ -445,6 +690,47 @@ class DeckTrendTests(unittest.TestCase):
             if d.record.get("evidence_grade") != "C" and d.record.get("tier") is not None
         )
         self.assertEqual(summary["agreement"]["judged"], non_c_judged)
+        self.assertEqual(
+            sum(summary["decisions_scored"].values()),
+            summary["evidence_counts"]["A"] + summary["evidence_counts"]["B"],
+        )
+        # 1774030566 F05-shop recovers class cards CALCULATED_GAMBLE & DAGGER_THROW even though F06 is an event.
+        f05 = reviewed.decision("F05-shop").record
+        self.assertEqual(f05["bought_unscored"], 0)
+        self.assertTrue(any("CALCULATED_GAMBLE" in b for b in f05["bought"]))
+        self.assertTrue(any("DAGGER_THROW" in b for b in f05["bought"]))
+        # 1774030566 F44-shop bought unpriced old card PREPARE while engine_top != "leave" -> Grade C, never Grade B.
+        f44 = reviewed.decision("F44-shop").record
+        self.assertEqual(f44["bought_unscored"], 1)
+        self.assertEqual(f44["evidence_grade"], "C")
+        self.assertIsNone(f44["tier"])
+        self.assertIsNone(f44["buy_or_leave_agree"])
+        # 1774030566 has an unrecorded-upgrade replay warning -> 0 Grade A decisions anywhere in the run.
+        self.assertTrue(reviewed.warnings)
+        self.assertEqual(summary["evidence_counts"]["A"], 0)
+        doc = html_report.render_review_html(reviewed)
+        self.assertIn(f"已评分 {sum(summary['decisions_scored'].values())} 项", doc)
+
+        # 1773034032 F22-shop (next floor is unknown) recovers SETUP_STRIKE directly from cards_gained.
+        f22 = self.review.decision("F22-shop").record
+        self.assertEqual(f22["bought_unscored"], 0)
+        self.assertIn("card:6:SETUP_STRIKE", f22["bought"])
+
+        # Dying Act 2 fallback + SHOVEL extra rest option on IRONCLAD dev run.
+        dying_shovel = copy.deepcopy(load_run(DEV_RUN))
+        dying_shovel["map_point_history"][1] = dying_shovel["map_point_history"][1][:-1]
+        dying_shovel["players"][0]["relics"].append({"id": "RELIC.SHOVEL", "floor_added_to_deck": 1})
+        dying_rev = RunReview(self.engine, dying_shovel, "1773034032-dying-shovel")
+        dying_summary = dying_rev.summary()
+        self.assertEqual(dict(dying_summary["decisions_skipped"]), {})
+        f16 = dying_rev.decision("F16-rest").record
+        self.assertEqual(f16["evidence_grade"], "B")
+        self.assertIn("篝火存在未建模额外遗物选项", f16["evidence_reason"])
+        self.assertIn("SHOVEL", f16["evidence_reason"])
+        dying_doc = html_report.render_review_html(dying_rev)
+        self.assertIn("含额外篝火遗物", dying_doc)
+        self.assertIn("篝火存在未建模额外遗物选项", dying_doc)
+
         breakdown = html_report._agreement_breakdown(reviewed)
         self.assertEqual(breakdown["overall"]["judged"], non_c_judged)
         self.assertLess(

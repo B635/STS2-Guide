@@ -465,10 +465,17 @@ class PostRunReviewServiceTests(unittest.TestCase):
             run_copy = folder / DEV_RUN_ONE_CARD.name
             shutil.copy2(DEV_RUN_ONE_CARD, run_copy)
             exchange = root / "exchange"
+
+            # 1. Valid quoted executable path with spaces passes --out <dir> (never -o).
+            spaced_dir = root / "Program Files" / "STS2 Coach"
+            spaced_dir.mkdir(parents=True)
+            fake_exe = spaced_dir / "sts2-coach.exe"
+            fake_exe.write_text("", encoding="utf-8")
+
             opened = []
             env = {
                 "STS2_GUIDE_ENABLE_AI_COACH": "1",
-                "STS2_GUIDE_COACH_CMD": "sts2-coach review",
+                "STS2_GUIDE_COACH_CMD": f'"{fake_exe}" review',
             }
             with (
                 patch.dict(os.environ, env, clear=False),
@@ -484,10 +491,28 @@ class PostRunReviewServiceTests(unittest.TestCase):
             self.assertEqual(len(opened), 1)
             popen_mock.assert_called_once()
             argv = popen_mock.call_args.args[0]
-            self.assertEqual(argv[:2], ["sts2-coach", "review"])
+            self.assertEqual(argv[:2], [str(fake_exe), "review"])
             self.assertEqual(argv[2], str(run_copy))
-            self.assertEqual(argv[3], "-o")
-            self.assertTrue(argv[4].endswith("-coach.html"))
+            self.assertEqual(argv[3], "--out")
+            self.assertEqual(argv[4], str(result.report_path.parent / "coach"))
+
+            # 2. Missing executable is rejected cleanly without spawning Popen.
+            missing_env = {
+                "STS2_GUIDE_ENABLE_AI_COACH": "1",
+                "STS2_GUIDE_COACH_CMD": f'"{spaced_dir / "nonexistent-coach.exe"}" review',
+            }
+            with (
+                patch.dict(os.environ, missing_env, clear=False),
+                patch("realtime.post_run_review.subprocess.Popen") as missing_popen,
+            ):
+                res2 = generate_and_open_latest_review(
+                    exchange_dir=exchange,
+                    history_root=root / "steam",
+                    engine=self.engine,
+                    opener=opened.append,
+                )
+            self.assertTrue(res2.ok)
+            missing_popen.assert_not_called()
 
     def test_post_run_review_action_runs_async_guards_concurrency_and_isolates_errors(self):
         with tempfile.TemporaryDirectory() as tempdir:

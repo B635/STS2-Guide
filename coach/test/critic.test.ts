@@ -360,4 +360,57 @@ describe("critic judge benchmark & calibration", () => {
     expect(verdictGood.parsed).toBe(true);
     expect(verdictGood.issues).toEqual([]);
   });
+
+  it("catches floorless Grade-C overclaims without false positives on guarded or Grade-A statements", () => {
+    const evidence = [
+      {
+        id: "E0",
+        tool: "overview",
+        result: {
+          decisions: [
+            {
+              id: "F06-card",
+              floor: 6,
+              kind: "选牌",
+              player: "剑柄打击",
+              engine: "血墙",
+              evidence_grade: "A",
+              evidence_reason: "可准确还原选牌与当前牌组现场",
+            },
+            {
+              id: "F21-shop",
+              floor: 21,
+              kind: "商店",
+              player: "碰铃",
+              engine: "离开商店",
+              evidence_grade: "C",
+              evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+            },
+          ],
+          not_scored: [
+            {
+              id: "F35-card",
+              floor: 35,
+              kind: "选牌",
+              reason: "Boss 不在现有资料里",
+              evidence_grade: "C",
+              evidence_reason: "缺少关键状态或未完成评分，不作失误评价",
+            },
+          ],
+        },
+      },
+    ];
+
+    // Floorless cue ("未评分" / "未计分" / "证据 C") + overclaim -> flagged.
+    expect(checkEvidenceGradeClaims("那个未评分的决定明显失误，你选错了。", evidence)).toHaveLength(1);
+    expect(checkEvidenceGradeClaims("这件未计分商品非常划算，肯定更好。", evidence)).toHaveLength(1);
+    // Floorless Grade-C unique entity ("碰铃") + overclaim -> flagged.
+    expect(checkEvidenceGradeClaims("碰铃买亏了，属于严重失误。", evidence)).toHaveLength(1);
+    // Floorless shop when only Grade-C shop exists -> flagged.
+    expect(checkEvidenceGradeClaims("这家商店买亏了，明显不划算。", evidence)).toHaveLength(1);
+    // Guarded / negated Grade-C and Grade-A statements -> 0 false positives.
+    expect(
+      checkEvidenceGradeClaims("未评分的决定无法判断，不能说选错了。第 6 层血墙评分更高。", evidence),
+    ).toEqual([]);
+  });
 });

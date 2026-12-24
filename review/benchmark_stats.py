@@ -28,9 +28,11 @@ class BootstrapCI:
     se: float
     alpha: float
     n_resamples: int
+    clustered: bool = False
+    n_clusters: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "n": self.n,
             "mean": round(self.mean, 6),
             "ci_low": round(self.ci_low, 6),
@@ -38,7 +40,11 @@ class BootstrapCI:
             "se": round(self.se, 6),
             "alpha": self.alpha,
             "n_resamples": self.n_resamples,
+            "clustered": self.clustered,
         }
+        if self.n_clusters is not None:
+            out["n_clusters"] = self.n_clusters
+        return out
 
 
 @dataclass(frozen=True)
@@ -55,9 +61,11 @@ class PairedBootstrapResult:
     alpha: float
     n_resamples: int
     stratified: bool = False
+    clustered: bool = False
+    n_clusters: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "n": self.n,
             "baseline_mean": round(self.baseline_mean, 6),
             "candidate_mean": round(self.candidate_mean, 6),
@@ -70,7 +78,11 @@ class PairedBootstrapResult:
             "alpha": self.alpha,
             "n_resamples": self.n_resamples,
             "stratified": self.stratified,
+            "clustered": self.clustered,
         }
+        if self.n_clusters is not None:
+            out["n_clusters"] = self.n_clusters
+        return out
 
 
 @dataclass(frozen=True)
@@ -185,14 +197,29 @@ def _interpret_kappa(k: float) -> str:
     return "almost_perfect"
 
 
+def _group_cluster_indices(clusters: Sequence[Hashable], n: int) -> List[List[int]]:
+    if len(clusters) != n:
+        raise ValueError("clusters length must match data length")
+    groups: Dict[Hashable, List[int]] = collections.defaultdict(list)
+    for idx, cid in enumerate(clusters):
+        groups[cid].append(idx)
+    return [groups[k] for k in sorted(groups.keys(), key=str)]
+
+
 def bootstrap_rate_ci(
     values: Sequence[float],
     *,
+    clusters: Optional[Sequence[Hashable]] = None,
     n_resamples: int = 10000,
     alpha: float = 0.05,
     seed: int = 42,
 ) -> BootstrapCI:
-    """Compute non-parametric bootstrap percentile CI for a mean / binary accuracy rate."""
+    """Compute non-parametric bootstrap percentile CI for a mean / binary accuracy rate.
+
+    When ``clusters`` (e.g. run IDs) are provided, performs run-level cluster
+    bootstrap by resampling whole clusters with replacement so correlated
+    decisions from one run are not treated as i.i.d.
+    """
     nums = [float(v) for v in values]
     n = len(nums)
     if n == 0:
@@ -205,11 +232,25 @@ def bootstrap_rate_ci(
     point = sum(nums) / n
     rng = random.Random(seed)
     boot_means: List[float] = []
-    for _ in range(n_resamples):
-        total = 0.0
-        for _ in range(n):
-            total += nums[rng.randrange(n)]
-        boot_means.append(total / n)
+    n_clusters: Optional[int] = None
+    if clusters is None:
+        for _ in range(n_resamples):
+            total = 0.0
+            for _ in range(n):
+                total += nums[rng.randrange(n)]
+            boot_means.append(total / n)
+    else:
+        cluster_idx = _group_cluster_indices(clusters, n)
+        cluster_stats = [(sum(nums[i] for i in idxs), len(idxs)) for idxs in cluster_idx]
+        n_clusters = len(cluster_stats)
+        for _ in range(n_resamples):
+            total_val = 0.0
+            total_cnt = 0
+            for _ in range(n_clusters):
+                s_val, s_cnt = cluster_stats[rng.randrange(n_clusters)]
+                total_val += s_val
+                total_cnt += s_cnt
+            boot_means.append(total_val / total_cnt)
     boot_means.sort()
     ci_low = _percentile(boot_means, alpha / 2.0)
     ci_high = _percentile(boot_means, 1.0 - alpha / 2.0)
@@ -221,6 +262,8 @@ def bootstrap_rate_ci(
         se=_sample_std(boot_means),
         alpha=alpha,
         n_resamples=n_resamples,
+        clustered=clusters is not None,
+        n_clusters=n_clusters,
     )
 
 
@@ -229,11 +272,12 @@ def paired_bootstrap_ci(
     candidate: Sequence[float],
     *,
     strata: Optional[Sequence[Hashable]] = None,
+    clusters: Optional[Sequence[Hashable]] = None,
     n_resamples: int = 10000,
     alpha: float = 0.05,
     seed: int = 42,
 ) -> PairedBootstrapResult:
-    """Compute paired (optionally stratified) bootstrap 95% CI for delta = candidate - baseline."""
+    """Compute paired (optionally stratified and/or run-clustered) bootstrap 95% CI for delta = candidate - baseline."""
     base = [float(x) for x in baseline]
     cand = [float(x) for x in candidate]
     n = len(base)
@@ -241,6 +285,8 @@ def paired_bootstrap_ci(
         raise ValueError("baseline and candidate must be non-empty sequences of equal length")
     if strata is not None and len(strata) != n:
         raise ValueError("strata length must match baseline/candidate length")
+    if clusters is not None and len(clusters) != n:
+        raise ValueError("clusters length must match baseline/candidate length")
     if not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
     if n_resamples < 100:
@@ -253,14 +299,52 @@ def paired_bootstrap_ci(
 
     rng = random.Random(seed)
     boot_deltas: List[float] = []
+    n_clusters: Optional[int] = None
+    used_stratified = False
 
-    if strata is None:
+    if clusters is not None:
+        cluster_idx = _group_cluster_indices(clusters, n)
+        n_clusters = len(cluster_idx)
+        cluster_stats = [(sum(diffs[i] for i in idxs), len(idxs)) for idxs in cluster_idx]
+        # Stratify whole clusters when every cluster belongs cleanly to a single stratum
+        # (e.g. character strata); otherwise keep whole runs intact across strata.
+        can_stratify = False
+        if strata is not None:
+            cluster_strata = [{strata[i] for i in idxs} for idxs in cluster_idx]
+            can_stratify = all(len(s_set) == 1 for s_set in cluster_strata)
+        if can_stratify and strata is not None:
+            used_stratified = True
+            stratum_clusters: Dict[Hashable, List[Tuple[float, int]]] = collections.defaultdict(list)
+            for idxs, stat in zip(cluster_idx, cluster_stats):
+                stratum_clusters[strata[idxs[0]]].append(stat)
+            grouped_clusters = [stratum_clusters[k] for k in sorted(stratum_clusters.keys(), key=str)]
+            for _ in range(n_resamples):
+                total_diff = 0.0
+                total_cnt = 0
+                for g in grouped_clusters:
+                    m = len(g)
+                    for _ in range(m):
+                        d_sum, cnt = g[rng.randrange(m)]
+                        total_diff += d_sum
+                        total_cnt += cnt
+                boot_deltas.append(total_diff / total_cnt)
+        else:
+            for _ in range(n_resamples):
+                total_diff = 0.0
+                total_cnt = 0
+                for _ in range(n_clusters):
+                    d_sum, cnt = cluster_stats[rng.randrange(n_clusters)]
+                    total_diff += d_sum
+                    total_cnt += cnt
+                boot_deltas.append(total_diff / total_cnt)
+    elif strata is None:
         for _ in range(n_resamples):
             total = 0.0
             for _ in range(n):
                 total += diffs[rng.randrange(n)]
             boot_deltas.append(total / n)
     else:
+        used_stratified = True
         groups: Dict[Hashable, List[float]] = collections.defaultdict(list)
         for s, d in zip(strata, diffs):
             groups[s].append(d)
@@ -296,7 +380,9 @@ def paired_bootstrap_ci(
         significant=(ci_low > 0.0 or ci_high < 0.0),
         alpha=alpha,
         n_resamples=n_resamples,
-        stratified=strata is not None,
+        stratified=used_stratified,
+        clustered=clusters is not None,
+        n_clusters=n_clusters,
     )
 
 
@@ -388,11 +474,12 @@ def cohens_kappa(
     rater_a: Sequence[Hashable],
     rater_b: Sequence[Hashable],
     *,
+    clusters: Optional[Sequence[Hashable]] = None,
     n_bootstrap: int = 2000,
     alpha: float = 0.05,
     seed: int = 42,
 ) -> KappaResult:
-    """Compute pairwise Cohen's kappa with non-parametric bootstrap confidence interval."""
+    """Compute pairwise Cohen's kappa with non-parametric (optionally run-clustered) bootstrap CI."""
     n = len(rater_a)
     kappa, po, pe, cats = _cohens_kappa_point(rater_a, rater_b)
     if n_bootstrap < 100:
@@ -400,12 +487,25 @@ def cohens_kappa(
 
     rng = random.Random(seed)
     boot_kappas: List[float] = []
-    for _ in range(n_bootstrap):
-        idxs = [rng.randrange(n) for _ in range(n)]
-        sa = [rater_a[i] for i in idxs]
-        sb = [rater_b[i] for i in idxs]
-        k_val, _, _, _ = _cohens_kappa_point(sa, sb)
-        boot_kappas.append(k_val)
+    if clusters is None:
+        for _ in range(n_bootstrap):
+            idxs = [rng.randrange(n) for _ in range(n)]
+            sa = [rater_a[i] for i in idxs]
+            sb = [rater_b[i] for i in idxs]
+            k_val, _, _, _ = _cohens_kappa_point(sa, sb)
+            boot_kappas.append(k_val)
+    else:
+        cluster_idx = _group_cluster_indices(clusters, n)
+        n_clusters = len(cluster_idx)
+        for _ in range(n_bootstrap):
+            sa: List[Hashable] = []
+            sb: List[Hashable] = []
+            for _ in range(n_clusters):
+                for i in cluster_idx[rng.randrange(n_clusters)]:
+                    sa.append(rater_a[i])
+                    sb.append(rater_b[i])
+            k_val, _, _, _ = _cohens_kappa_point(sa, sb)
+            boot_kappas.append(k_val)
     boot_kappas.sort()
     ci_low = _percentile(boot_kappas, alpha / 2.0)
     ci_high = _percentile(boot_kappas, 1.0 - alpha / 2.0)
@@ -457,6 +557,7 @@ def fleiss_kappa(raters: Sequence[Sequence[Hashable]]) -> float:
 def multi_rater_kappa(
     raters: Mapping[str, Sequence[Hashable]],
     *,
+    clusters: Optional[Sequence[Hashable]] = None,
     n_bootstrap: int = 2000,
     alpha: float = 0.05,
     seed: int = 42,
@@ -477,6 +578,7 @@ def multi_rater_kappa(
             pairwise[f"{a_name}__vs__{b_name}"] = cohens_kappa(
                 raters[a_name],
                 raters[b_name],
+                clusters=clusters,
                 n_bootstrap=n_bootstrap,
                 alpha=alpha,
                 seed=seed + pair_idx,
@@ -501,6 +603,7 @@ def compare_policy_predictions(
     gold_labels: Sequence[Hashable],
     *,
     strata: Optional[Sequence[Hashable]] = None,
+    clusters: Optional[Sequence[Hashable]] = None,
     n_resamples: int = 10000,
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -512,12 +615,13 @@ def compare_policy_predictions(
     base_hits = [p == g for p, g in zip(baseline_preds, gold_labels)]
     cand_hits = [p == g for p, g in zip(candidate_preds, gold_labels)]
 
-    base_ci = bootstrap_rate_ci(base_hits, n_resamples=n_resamples, seed=seed)
-    cand_ci = bootstrap_rate_ci(cand_hits, n_resamples=n_resamples, seed=seed + 1)
+    base_ci = bootstrap_rate_ci(base_hits, clusters=clusters, n_resamples=n_resamples, seed=seed)
+    cand_ci = bootstrap_rate_ci(cand_hits, clusters=clusters, n_resamples=n_resamples, seed=seed + 1)
     paired_ci = paired_bootstrap_ci(
         base_hits,
         cand_hits,
         strata=strata,
+        clusters=clusters,
         n_resamples=n_resamples,
         seed=seed + 2,
     )
@@ -528,6 +632,7 @@ def compare_policy_predictions(
             "baseline": list(baseline_preds),
             "candidate": list(candidate_preds),
         },
+        clusters=clusters,
         n_bootstrap=min(2000, n_resamples),
         seed=seed + 3,
     )
@@ -541,13 +646,16 @@ def compare_policy_predictions(
             bh = [base_hits[i] for i in idxs]
             ch = [cand_hits[i] for i in idxs]
             m_s = mcnemar_test(bh, ch)
-            by_stratum[s_name] = {
+            row: Dict[str, Any] = {
                 "n": len(idxs),
                 "baseline_rate": round(sum(bh) / len(idxs), 4),
                 "candidate_rate": round(sum(ch) / len(idxs), 4),
                 "delta": round((sum(ch) - sum(bh)) / len(idxs), 4),
                 "mcnemar_exact_p": round(m_s.exact_p_value, 6),
             }
+            if clusters is not None:
+                row["n_clusters"] = len({clusters[i] for i in idxs})
+            by_stratum[s_name] = row
 
     return {
         "n": n,
@@ -569,17 +677,23 @@ def _cmd_summarize_bench(bench_path: Path, n_resamples: int, seed: int) -> Dict[
         "skip" if s.get("baseline_reference", {}).get("engine_top") == "skip" else "pick"
         for s in situations
     ]
-    rate_ci = bootstrap_rate_ci(hits, n_resamples=n_resamples, seed=seed)
-    pick_vs_skip_kappa = cohens_kappa(player_actions, engine_actions, n_bootstrap=min(2000, n_resamples), seed=seed + 1)
+    raw_runs = [(s.get("source") or {}).get("run") for s in situations]
+    clusters = [str(r) for r in raw_runs] if raw_runs and all(r is not None for r in raw_runs) else None
+    rate_ci = bootstrap_rate_ci(hits, clusters=clusters, n_resamples=n_resamples, seed=seed)
+    pick_vs_skip_kappa = cohens_kappa(
+        player_actions, engine_actions, clusters=clusters, n_bootstrap=min(2000, n_resamples), seed=seed + 1
+    )
     exact_pick_kappa = cohens_kappa(
         [str(s.get("player_choice")) for s in situations],
         [str(s.get("baseline_reference", {}).get("engine_top")) for s in situations],
+        clusters=clusters,
         n_bootstrap=min(2000, n_resamples),
         seed=seed + 2,
     )
     return {
         "benchmark": str(bench_path),
         "n": len(situations),
+        "n_runs": len(set(clusters)) if clusters is not None else None,
         "agreement_rate_ci": rate_ci.to_dict(),
         "exact_choice_kappa": exact_pick_kappa.to_dict(),
         "pick_vs_skip_kappa": pick_vs_skip_kappa.to_dict(),

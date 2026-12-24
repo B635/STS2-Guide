@@ -95,7 +95,13 @@ export interface GradedDecisionRef {
   isShop: boolean;
   grade: EvidenceGrade;
   reason: string;
+  entities: string[];
 }
+
+const GENERIC_CHOICE_LABELS = new Set([
+  "跳过", "离开商店", "删牌", "休息", "锻造", "已购买（未计分项）",
+  "skip", "leave", "removal", "bought_unscored", "rest:HEAL", "rest:SMITH",
+]);
 
 function asGradedRef(raw: unknown): GradedDecisionRef | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -112,7 +118,12 @@ function asGradedRef(raw: unknown): GradedDecisionRef | null {
   const kind = String(obj.kind ?? "");
   const isShop = kind === "shop" || kind === "商店" || where.includes("商店") || /-shop\d*$/i.test(id);
   const reason = typeof obj.evidence_reason === "string" ? obj.evidence_reason : "";
-  return { id, floor, kind, isShop, grade, reason };
+  const rawNames = [obj.chosen_name, obj.player, obj.engine_top_name, obj.engine]
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
+    .filter((v) => v.length >= 2 && !GENERIC_CHOICE_LABELS.has(v) && !/^[A-Za-z0-9:_-]+$/.test(v));
+  const entities = [...new Set(rawNames)];
+  return { id, floor, kind, isShop, grade, reason, entities };
 }
 
 /** Collect all decisions explicitly annotated with `evidence_grade` from the evidence pool. */
@@ -143,6 +154,16 @@ const B_SHOP_OVERCLAIM = /(?:明显|肯定|绝对|确实|一定)?(?:买亏了|�
 const B_SHOP_REAL_PRICE = /(?:真实成交价|实际成交价|实际花费|实际花了|真实价格|原价购买|原价买的|按实际价格)/g;
 const B_GENERAL_OVERCLAIM = /(?:明显失误|严重失误|绝对失误|肯定是失误|确实失误|明显犯错|犯了错|犯错|选错了|做错了|绝对定论|明显错选)/g;
 const C_OVERCLAIM = /(?:明显失误|严重失误|是失误|属于失误|犯错|犯了错|选错了|买错了|买亏了|做错了|肯定更好|绝对更好|明显更优|明显更差|最优选择|非常划算|很划算|不划算|亏了)/g;
+const GRADE_C_CUE = /(?:未评分|未计分|无法评分|没法评|没法评分|未完成评分|证据\s*C|C\s*级|不评价|未判断)/i;
+
+function mentionedFloors(sentence: string): number[] {
+  const floors: number[] = [];
+  for (const m of sentence.matchAll(/(?:第\s*(\d+)\s*层|(?<!\d)(\d+)\s*层)/g)) {
+    const num = Number(m[1] ?? m[2]);
+    if (Number.isFinite(num)) floors.push(num);
+  }
+  return floors;
+}
 
 function hasUnnegatedMatch(sentence: string, pattern: RegExp, negation: RegExp): string | null {
   pattern.lastIndex = 0;
@@ -184,21 +205,47 @@ function sameSentenceQuote(a: string, b: string): boolean {
  * decisions as definite player mistakes or real transaction prices.
  */
 export function checkEvidenceGradeClaims(draft: string, evidence: Evidence[]): CriticIssue[] {
-  const graded = collectGradedDecisions(evidence).filter((d) => d.grade === "B" || d.grade === "C");
+  const allGraded = collectGradedDecisions(evidence);
+  const graded = allGraded.filter((d) => d.grade === "B" || d.grade === "C");
   if (graded.length === 0) return [];
   const bShops = graded.filter((d) => d.grade === "B" && d.isShop);
   const bOthers = graded.filter((d) => d.grade === "B" && !d.isShop);
   const cList = graded.filter((d) => d.grade === "C");
+  const nonC = allGraded.filter((d) => d.grade !== "C");
+  const nonCFloors = new Set(nonC.map((d) => d.floor).filter((f): f is number => f !== null));
+  const nonCEntities = new Set(nonC.flatMap((d) => d.entities));
+  const hasNonCShop = nonC.some((d) => d.isShop);
 
   const issues: CriticIssue[] = [];
   for (const sentence of splitDraftSentences(draft)) {
-    const matchedC = cList.find((d) => mentionsFloor(sentence, d.floor));
+    const floors = mentionedFloors(sentence);
+    const mentionsNonCFloor = floors.some((f) => nonCFloors.has(f));
+
+    let matchedC = cList.find((d) => mentionsFloor(sentence, d.floor));
+    if (!matchedC && cList.length > 0 && !mentionsNonCFloor) {
+      if (GRADE_C_CUE.test(sentence)) {
+        matchedC = cList[0];
+      } else {
+        const byEntity = cList.find((d) => d.entities.some((e) => !nonCEntities.has(e) && sentence.includes(e)));
+        if (byEntity) {
+          matchedC = byEntity;
+        } else if (sentence.includes("商店") && !hasNonCShop) {
+          matchedC = cList.find((d) => d.isShop);
+        } else if (nonC.length === 0 && floors.length === 0) {
+          matchedC = cList[0];
+        }
+      }
+    }
     if (matchedC) {
       const hit = hasUnnegatedMatch(sentence, C_OVERCLAIM, NEGATED_JUDGMENT);
       if (hit) {
+        const prefix =
+          matchedC.floor !== null && mentionsFloor(sentence, matchedC.floor)
+            ? `第 ${matchedC.floor} 层决策为证据 C`
+            : "未评分/证据 C 决策为证据 C";
         issues.push({
           sentence,
-          reason: `第 ${matchedC.floor} 层决策为证据 C（不评价：${matchedC.reason || "缺少关键状态或未完成评分"}），禁止作“${hit}”等失误或优劣断言`,
+          reason: `${prefix}（不评价：${matchedC.reason || "缺少关键状态或未完成评分"}），禁止作“${hit}”等失误或优劣断言`,
         });
         continue;
       }
@@ -398,11 +445,10 @@ export async function critique(
         reason: "审查员返回内容无法解析为合法 JSON（自动重试后仍失败），保守拦截以避免放行未核查内容",
       },
     ];
-  } else {
-    for (const guardIssue of checkEvidenceGradeClaims(draft, evidence)) {
-      if (!verdict.issues.some((existing) => sameSentenceQuote(existing.sentence, guardIssue.sentence))) {
-        verdict.issues.push(guardIssue);
-      }
+  }
+  for (const guardIssue of checkEvidenceGradeClaims(draft, evidence)) {
+    if (!verdict.issues.some((existing) => sameSentenceQuote(existing.sentence, guardIssue.sentence))) {
+      verdict.issues.push(guardIssue);
     }
   }
   trace.event("critic.verdict", label, {

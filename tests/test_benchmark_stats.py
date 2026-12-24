@@ -146,6 +146,83 @@ class BenchmarkStatsTests(unittest.TestCase):
         self.assertIn("act2", bundle["by_stratum"])
         self.assertIn("gold__vs__candidate", bundle["kappa"]["pairwise"])
 
+    def test_run_level_cluster_bootstrap_widens_se_for_correlated_runs_and_is_deterministic(self):
+        # 10 runs x 10 decisions each: 5 runs all-correct, 5 runs all-wrong.
+        # True per-run SE ~ sqrt(0.25 / 10) = 0.158, whereas naive i.i.d. SE ~ 0.05.
+        values = [1] * 50 + [0] * 50
+        clusters = [f"run-{i // 10}" for i in range(100)]
+        iid_ci = bootstrap_rate_ci(values, n_resamples=2000, seed=99)
+        cl_ci_1 = bootstrap_rate_ci(values, clusters=clusters, n_resamples=2000, seed=99)
+        cl_ci_2 = bootstrap_rate_ci(values, clusters=clusters, n_resamples=2000, seed=99)
+
+        self.assertEqual(cl_ci_1, cl_ci_2)
+        self.assertFalse(iid_ci.clustered)
+        self.assertIsNone(iid_ci.n_clusters)
+        self.assertTrue(cl_ci_1.clustered)
+        self.assertEqual(cl_ci_1.n_clusters, 10)
+        self.assertAlmostEqual(cl_ci_1.mean, 0.5, places=6)
+        self.assertGreater(cl_ci_1.se, 2.0 * iid_ci.se)
+        self.assertGreater(cl_ci_1.ci_high - cl_ci_1.ci_low, 2.0 * (iid_ci.ci_high - iid_ci.ci_low))
+        self.assertEqual(cl_ci_1.to_dict()["n_clusters"], 10)
+        self.assertTrue(cl_ci_1.to_dict()["clustered"])
+
+        with self.assertRaises(ValueError):
+            bootstrap_rate_ci(values, clusters=clusters[:-1], n_resamples=200)
+
+    def test_paired_and_compare_cluster_bootstrap_handles_unequal_and_stratified_clusters(self):
+        # Unequal run sizes across 12 runs, 2 character strata (6 runs each).
+        base = []
+        cand = []
+        clusters = []
+        strata = []
+        gold = []
+        base_preds = []
+        cand_preds = []
+        for r in range(12):
+            size = 4 + (r % 3) * 2
+            char = "IRONCLAD" if r < 6 else "SILENT"
+            for _ in range(size):
+                clusters.append(f"run-{r:02d}")
+                strata.append(char)
+                # Candidate improves on 8 of 12 runs, ties on 4 runs
+                b_hit = r % 2 == 0
+                c_hit = True if r < 8 else b_hit
+                base.append(b_hit)
+                cand.append(c_hit)
+                gold.append("0:A")
+                base_preds.append("0:A" if b_hit else "skip")
+                cand_preds.append("0:A" if c_hit else "skip")
+
+        unstrat = paired_bootstrap_ci(base, cand, clusters=clusters, n_resamples=1500, seed=17)
+        strat = paired_bootstrap_ci(base, cand, strata=strata, clusters=clusters, n_resamples=1500, seed=17)
+        self.assertTrue(unstrat.clustered)
+        self.assertFalse(unstrat.stratified)
+        self.assertEqual(unstrat.n_clusters, 12)
+        self.assertTrue(unstrat.significant)
+        self.assertTrue(strat.clustered)
+        self.assertTrue(strat.stratified)
+        self.assertEqual(strat.n_clusters, 12)
+        self.assertAlmostEqual(strat.delta, unstrat.delta, places=6)
+
+        # Within-run act strata (clusters span strata) stay run-clustered without splitting runs.
+        act_strata = [f"act{(i % 3) + 1}" for i in range(len(base))]
+        cross = paired_bootstrap_ci(base, cand, strata=act_strata, clusters=clusters, n_resamples=500, seed=17)
+        self.assertTrue(cross.clustered)
+        self.assertFalse(cross.stratified)
+        self.assertEqual(cross.n_clusters, 12)
+
+        # Full compare_policy_predictions & kappa accept clusters cleanly.
+        bundle = compare_policy_predictions(
+            base_preds, cand_preds, gold, strata=strata, clusters=clusters, n_resamples=600, seed=21
+        )
+        self.assertTrue(bundle["baseline"]["clustered"])
+        self.assertEqual(bundle["baseline"]["n_clusters"], 12)
+        self.assertTrue(bundle["paired_delta"]["clustered"])
+        self.assertEqual(bundle["by_stratum"]["IRONCLAD"]["n_clusters"], 6)
+        self.assertEqual(bundle["by_stratum"]["SILENT"]["n_clusters"], 6)
+        k_cl = cohens_kappa(base_preds, cand_preds, clusters=clusters, n_bootstrap=300, seed=21)
+        self.assertLessEqual(k_cl.ci_low, k_cl.ci_high)
+
 
 class StratifiedBenchmarkIntegrityTests(unittest.TestCase):
     def test_stratified_benchmark_meets_size_coverage_and_zero_test_leakage(self):

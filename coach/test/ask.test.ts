@@ -153,6 +153,33 @@ describe("lead agent", () => {
     expect(answer.checks.rewrite_program.length).toBeGreaterThan(0);
   });
 
+  it("fails closed on rewrite when critic JSON parsing fails instead of leaking unverified rewrite", async () => {
+    let leadTurn = 0;
+    const { llm } = fakeLlm(async (raw) => {
+      const req = raw as unknown as Req;
+      if (req.response_format) {
+        // Critic returns unparsable prose on every attempt (both draft and rewrite stages).
+        return { content: "这不是合法的 JSON 格式，请人工核对。" };
+      }
+      if (req.tools?.some((t) => t.function.name === "submit_finding")) {
+        return { calls: [{ name: "submit_finding", args: FINDINGS["F06-card"] }] };
+      }
+      const step = leadTurn++;
+      if (step === 0) return plan("先看第 6 层的选牌。", ["F06-card"]);
+      if (step === 1) return { calls: [{ name: "investigate", args: { decision_ids: ["F06-card"], focus: "为什么" } }] };
+      return { content: GOOD_DRAFT };
+    });
+    const { engine } = fakeEngine(ENGINE_ANSWERS);
+    const ctx = { engine, llm, model: "deepseek-flash", tools: TOOL_SPECS, names: NAMES, trace: new Trace(), thinking: false };
+    const session = newSession(SUMMARY, DECISIONS, []);
+    const answer = await ask(ctx, session, "第 6 层为什么？");
+    expect(answer.checks.critic_unparsed).toBe(2);
+    expect(answer.checks.rewrite_critic.some((i) => i.sentence === "[parse_error]")).toBe(true);
+    expect(answer.status).toBe("unconfirmed");
+    expect(answer.final).toBe(UNCONFIRMED);
+    expect(answer.final).not.toContain("血墙");
+  });
+
   it("replaces a plan that does not hold up with the program's own", async () => {
     const t = setup({ lead: (_req, turn) => (turn === 0 ? plan("先看第 77 层。", ["F06-card"]) : { content: "引擎的结果里看不出来。" }) });
     const answer = await ask(t.ctx, t.session, "？", t.onEvent);

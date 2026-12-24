@@ -75,4 +75,46 @@ describe("investigator (part B)", () => {
     expect(subjectOf(REST)).toEqual({ relation: "none", reason: "no_factor_difference" });
     expect(subjectOf({ ...FLAG, engine_top: null })).toEqual({ relation: "none", reason: "engine_no_pick" });
   });
+
+  it("blocks tool calls outside the AGENT_TOOLS allowlist without invoking engine.call", async () => {
+    let step = 0;
+    const { ctx, calls, trace } = context(() => {
+      step++;
+      if (step === 1) {
+        return {
+          calls: [
+            { name: "review_run", args: { path: "/etc/passwd" } },
+            { name: "get_decision", args: { decision_id: "F06-card" } },
+          ],
+        };
+      }
+      return { calls: [{ name: "submit_finding", args: GOOD }] };
+    });
+    const result = await explainFlag(ctx, SUMMARY, FLAG);
+    expect(result.status).toBe("verified");
+    expect(result.toolCalls).toBe(0);
+    expect(calls.some((c) => c.name === "review_run")).toBe(false);
+    expect(calls.some((c) => c.name === "get_decision")).toBe(false);
+    expect(trace.spans.filter((s) => s.name === "tool.blocked").map((s) => s.attributes.tool)).toEqual([
+      "review_run",
+      "get_decision",
+    ]);
+  });
+
+  it("blocks what_if on non-card-reward decisions even though it is in AGENT_TOOLS", async () => {
+    const shopDetail = { ...FLAG, kind: "shop", tier: 2 };
+    const subject: Subject = { relation: "disagree", pair: { a: "1:BLOOD_WALL", b: "0:POMMEL_STRIKE" } };
+    let step = 0;
+    const { ctx, calls, trace } = context(() => {
+      step++;
+      if (step === 1) {
+        return { calls: [{ name: "what_if", args: { decision_id: "F06-card", changes: [] } }] };
+      }
+      return { calls: [{ name: "submit_finding", args: GOOD }] };
+    });
+    const result = await investigate(ctx, SUMMARY, shopDetail, subject);
+    expect(result.status).toBe("verified");
+    expect(calls.some((c) => c.name === "what_if")).toBe(false);
+    expect(trace.spans.filter((s) => s.name === "tool.blocked").map((s) => s.attributes.tool)).toEqual(["what_if"]);
+  });
 });

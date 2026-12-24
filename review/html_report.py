@@ -779,7 +779,33 @@ def _describe_probe_actions(changes: Sequence[Mapping[str, Any]]) -> str:
 
 # ----------------------------------------------------------- Disagreement Cards
 
-def _render_unscored_disclosure(record: Mapping[str, Any]) -> str:
+def _extra_rest_option_relics(record: Mapping[str, Any]) -> List[str]:
+    raw = record.get("extra_rest_options")
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        relics = [str(r).strip().upper() for r in raw if str(r).strip()]
+        if relics:
+            return sorted(dict.fromkeys(relics))
+    note = str(record.get("note") or "").strip()
+    if note.startswith("extra_rest_options:"):
+        tail = note.split(":", 1)[1]
+        relics = [part.strip().upper() for part in tail.split(",") if part.strip()]
+        if relics:
+            return sorted(dict.fromkeys(relics))
+    return []
+
+
+def _format_extra_rest_note(record: Mapping[str, Any], catalog: Optional[Any] = None) -> str:
+    relics = _extra_rest_option_relics(record)
+    if not relics:
+        return ""
+    names = []
+    for rid in relics:
+        cn = catalog.name("relic", rid) if catalog is not None else rid
+        names.append(f"{cn} ({rid})" if cn and cn != rid else rid)
+    return "、".join(names)
+
+
+def _render_unscored_disclosure(record: Mapping[str, Any], catalog: Optional[Any] = None) -> str:
     """Honest disclosure of every option that has unmodeled/unscored effects."""
     issues: List[str] = []
     for opt in record.get("options") or ():
@@ -803,6 +829,20 @@ def _render_unscored_disclosure(record: Mapping[str, Any]) -> str:
             short_shared += f" 等 {len(substantive_shared)} 项"
         issues.append(
             f"<li><b>当前牌组/遗物共享上下文</b>：存在未建模或缺失机制（<code>{_esc(short_shared)}</code>），结论最高归入证据 B 参考。</li>"
+        )
+    extra_rest_text = _format_extra_rest_note(record, catalog=catalog)
+    if extra_rest_text:
+        issues.append(
+            f"<li><b>篝火未建模额外遗物选项</b>：持有 <b>{_esc(extra_rest_text)}</b>，"
+            "可能提供挖宝/特殊休息点操作等未建模选项，本条仅供参考（最高证据 B）。</li>"
+        )
+    replay_warnings = list(record.get("replay_warnings") or ())
+    if replay_warnings:
+        short_warns = "；".join(str(w) for w in replay_warnings[:2])
+        if len(replay_warnings) > 2:
+            short_warns += f" 等 {len(replay_warnings)} 项"
+        issues.append(
+            f"<li><b>历史回放告警</b>：本局存在未完整记录的状态变化（{_esc(short_warns)}），结论最高归入证据 B 参考。</li>"
         )
     bought_unscored = int(record.get("bought_unscored") or 0)
     if record.get("kind") == "shop" and bought_unscored > 0:
@@ -1045,7 +1085,7 @@ def _render_disagreement_card(
         + _render_card_glossary(review, record, extra_cards)
         + factor_rows_html
         + what_if_html
-        + _render_unscored_disclosure(record)
+        + _render_unscored_disclosure(record, catalog=review.engine.catalog)
         + options_html
         + '<details class="snapshot-details"><summary>查看当时牌组与遗物快照</summary>'
         + f'<div class="snapshot-body"><div class="snapshot-group"><b>牌组（{int(deck_snapshot["deck_size"])} 张）：</b>{deck_pills}</div>'
@@ -1094,8 +1134,10 @@ def _render_ledger_section(review: RunReview) -> str:
             filter_tier = "tier1" if tier == 1 else ("tier2" if tier == 2 else "other")
             state_str = f'Act {int(r["act"])} · {int(r["hp"])}/{int(r["max_hp"])} HP · {int(r["gold"])}G'
             anchor = f'<a href="#decision-{_esc(ident)}" class="jump-link">F{floor:02d}</a>' if tier in (1, 2) else f"F{floor:02d}"
+            extra_rest_text = _format_extra_rest_note(r, catalog=review.engine.catalog)
+            note_parts = [p for p in (ev_reason, f"含额外篝火遗物：{extra_rest_text}" if extra_rest_text else "") if p]
             ev_cell = _evidence_badge_html(ev_grade, ev_reason) + (
-                f'<div class="evidence-cell-note">{_esc(ev_reason)}</div>' if ev_reason else ""
+                f'<div class="evidence-cell-note">{_esc(" · ".join(note_parts))}</div>' if note_parts else ""
             )
             rows_html.append(
                 f'<tr class="ledger-row row-{badge_cls}" data-kind="{_esc(kind)}" data-filter="{filter_tier}" data-evidence="{_esc(ev_grade)}">'
@@ -1116,8 +1158,10 @@ def _render_ledger_section(review: RunReview) -> str:
             reason_cn = _skipped_text(str(s.get("reason") or ""))
             ev_grade = str(s.get("evidence_grade") or "C").upper()
             ev_reason = str(s.get("evidence_reason") or "缺少关键状态或未完成评分，不作失误评价")
+            extra_rest_text = _format_extra_rest_note(r, catalog=review.engine.catalog)
+            note_parts = [p for p in (ev_reason, f"含额外篝火遗物：{extra_rest_text}" if extra_rest_text else "") if p]
             ev_cell = _evidence_badge_html(ev_grade, ev_reason) + (
-                f'<div class="evidence-cell-note">{_esc(ev_reason)}</div>' if ev_reason else ""
+                f'<div class="evidence-cell-note">{_esc(" · ".join(note_parts))}</div>' if note_parts else ""
             )
             rows_html.append(
                 f'<tr class="ledger-row row-skipped" data-kind="{_esc(kind)}" data-filter="skipped" data-evidence="{_esc(ev_grade)}">'
@@ -1556,11 +1600,12 @@ def render_review_html(
 
     tier1_ids = list(summary.get("tier1") or ())
     tier2_ids = list(summary.get("tier2") or ())
-    skipped_count = len(review.skipped)
     evidence_counts = summary.get("evidence_counts") or {}
     ev_a = int(evidence_counts.get("A", 0))
     ev_b = int(evidence_counts.get("B", 0))
     ev_c = int(evidence_counts.get("C", 0))
+    scored_count = sum(int(v) for v in (summary.get("decisions_scored") or {}).values())
+    unscored_count = ev_c
 
     # Decide which disagreement cards receive deterministic what_if probes.
     what_if_budget = MAX_WHAT_IF_DECISIONS
@@ -1669,7 +1714,7 @@ def render_review_html(
         '<div class="kpi">'
         '<div class="kpi-label">终盘牌组规模</div>'
         f'<div class="kpi-val">{int(summary["final_deck_size"])} 张</div>'
-        f'<div class="kpi-sub">已评分 {len(review.decisions)} 项 · 未评分 {skipped_count} 项</div>'
+        f'<div class="kpi-sub">已评分 {scored_count} 项 · 未评分 {unscored_count} 项</div>'
         "</div>"
         '<div class="kpi">'
         '<div class="kpi-label">与引擎总一致率</div>'
@@ -1706,7 +1751,7 @@ def render_review_html(
         + "\n"
         + '<footer>'
         + f'<span>STS2 Guide 赛后复盘 · 引擎数据本地只读运行 · 耗时 {total_ms:.1f} ms</span>'
-        + f'<span>Tier-1: {len(tier1_ids)} · Tier-2: {len(tier2_ids)} · 未评分: {skipped_count} · 证据 A/B/C: {ev_a}/{ev_b}/{ev_c}</span>'
+        + f'<span>Tier-1: {len(tier1_ids)} · Tier-2: {len(tier2_ids)} · 未评分: {unscored_count} · 证据 A/B/C: {ev_a}/{ev_b}/{ev_c}</span>'
         + "</footer>\n"
         + "</div>\n"
         + f"<script>{REPORT_JS}</script>\n"

@@ -112,31 +112,64 @@ def what_if(review: RunReview, decision_id: str, changes: List[Mapping]) -> dict
             if card not in allowed:
                 raise ReviewError(f"{card} was not offered before floor {decision.floor}; "
                                   f"cards that were: {', '.join(allowed) or 'none'}")
-            entry = next((e for e in deck if e["card"] == card and e["upgrades"] == 0), None)
+            entry = next(
+                (
+                    e for e in deck
+                    if e["card"] == card
+                    and e["upgrades"] == 0
+                    and e.get("enchantment") is None
+                    and e.get("affliction") is None
+                    and int(e.get("count") or 0) > 0
+                ),
+                None,
+            )
             if entry is None:
-                template = copy.deepcopy(deck[0])
-                template.update(card=card, count=0, upgrades=0, enchantment=None, enchantment_amount=None,
-                                affliction=None, affliction_amount=None)
-                deck.append(template)
-                entry = template
+                entry = {
+                    "card": card, "count": 0, "upgrades": 0,
+                    "enchantment": None, "enchantment_amount": None,
+                    "affliction": None, "affliction_amount": None,
+                }
+                deck.append(entry)
             entry["count"] += 1
         else:
             if operation == "upgrade" and not review.engine.upgradable.get(card):
                 raise ReviewError(f"{card} has no upgrade")
-            entry = next((e for e in deck if e["card"] == card and (operation == "remove" or e["upgrades"] == 0)), None)
+            entry = next(
+                (
+                    e for e in deck
+                    if e["card"] == card
+                    and int(e.get("count") or 0) > 0
+                    and (operation == "remove" or e["upgrades"] == 0)
+                ),
+                None,
+            )
             if entry is None:
                 raise ReviewError(f"no {'' if operation == 'remove' else 'unupgraded '}{card} in the deck at "
                                   f"{decision_id}")
             entry["count"] -= 1
+            if entry["count"] <= 0:
+                deck.remove(entry)
             if operation == "upgrade":
-                upgraded = next((e for e in deck if e["card"] == card and e["upgrades"] == 1), None)
+                upgraded = next(
+                    (
+                        e for e in deck
+                        if e["card"] == card
+                        and e["upgrades"] == 1
+                        and int(e.get("count") or 0) > 0
+                        and e.get("enchantment") == entry.get("enchantment")
+                        and e.get("enchantment_amount") == entry.get("enchantment_amount")
+                        and e.get("affliction") == entry.get("affliction")
+                        and e.get("affliction_amount") == entry.get("affliction_amount")
+                    ),
+                    None,
+                )
                 if upgraded is None:
                     upgraded = copy.deepcopy(entry)
                     upgraded.update(count=0, upgrades=1)
                     deck.append(upgraded)
                 upgraded["count"] += 1
         applied.append({"operation": operation, "card": card, "name": review.engine.catalog.name("card", card)})
-    view["state"]["deck"] = [e for e in deck if e["count"] > 0]
+    view["state"]["deck"] = [e for e in deck if int(e.get("count") or 0) > 0]
     request = card_reward_request(view)
     rec = review.engine.card_rewards.recommend(request)
     options = _option_rows(rec, review.engine, _candidate_kinds(request))
