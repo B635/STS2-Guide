@@ -1,6 +1,6 @@
 # TASK-034：`0.7.0-alpha.0` 实机前离线加固、评分引擎结构修复与复盘评测卫生
 
-- 状态：待实现
+- 状态：待安装与真机验收
 - 创建日期：2026-12-23
 - 基线提交：`main` `febb0b1`（`0.6.0-alpha.0` / Mod `0.6.0` / `Policy Bundle v14`，全量门禁 `1,054 / 1,054` PASS，GitHub Actions CI Run #11 `51334716894` `3/3` GREEN；尚未完成本机安装与 Steam 局内实机验收）
 - 目标发行基线：`0.7.0-alpha.0` / Mod `0.7.0` / `Steam STS2 v0.115.0` / `Policy Bundle v15`
@@ -127,20 +127,55 @@
 
 ### 4.1 Wave 1A 实施记录
 
-待实现。
+已合入 `main`（提交 `7ffd7b1`，2026-12-23）：
+
+- **崩溃恢复与孤儿决策自动解锁**：修复 Alt+F4 或进程异常退出留在决策中途导致的整局死锁，重启后自动恢复活跃决策状态。
+- **`ContextDrawer` 视口安全与延迟重定位**：补齐 `IsInsideTree()` / `GetViewport()` 空引用保护与延迟重定位安全边界，并通过无头 Godot Mono `DrawerLayoutTests` 回归覆盖。
+- **Windows 文件共享锁与主机锁/Spool 保序**：新增 `SharedFileIo.cs`（`FileShare.ReadWrite | FileShare.Delete` 与有界重试），并加固 Python 端 `.host.lock` Win32 锁语义与 spool 事件文件序列排序。
+- **对局清理与观察器/读取器重置**：在 `RunLifecycleObserver.cs` 中使用 Harmony Postfix（`affects_gameplay: false`）挂接已核实的 `MegaCrit.Sts2.Core.Runs.RunManager.CleanUp`，统一清理事件/商店/牌组编辑会话、隐藏抽屉/路线面板并调用 `RunStateReader.Clear()`。
+- **父子决策与场景边界加固**：修复 `StateEventWriter` 7/8 键父子恢复逻辑（含 `deck_edit_targets`）、事件触发战斗时的会话清理、商店删牌取消后的父状态恢复、奖励重掷失效、以及卡牌升级等级限幅 `0..9`。
 
 ### 4.2 Wave 1B 实施记录
 
-待实现。
+已合入 `main`（提交 `4a4fee6`，2026-12-26）：
+
+- **多流派 `scaling` 归因与结算守恒**：补齐多流派成长归因并与 `frontload` 保持守恒；修复两阶段循环稀释与 `SELF_POWERS` 生效期；修复 `Sovereign Blade` 重抽率与非互相挤占的 `Retain` 能量分配；修复 `DOUBLE_ENERGY` 并引入平滑常 CV 能量余量（`cv=0.055`）。
+- **跨决策尺度对齐、遗物来源与置信度解耦**：对齐 `EventPolicy` 6× 升级/删牌尺度；修复 `RelicChoiceValuer` 已审来源判定，恢复 `+73` 件已审遗物进入估值；保留 `enchantment_amount=0` 不被误作缺失；将计数遗物非阻断披露与商店/Neow `"low"` 置信锁解耦；补充手持诅咒 Weak/Frail 通用惩罚（`DOUBT`/`SHAME`）。
+- **4 项高频通用原语与覆盖率**：新增 `when: energy_spent`、带过滤条件 `move_card`/`tutor`、职业卡池均值 `add_card:pool`、`add_keyword`，`advisor/` 保持**零实体 ID 硬编码**；未对 `pick_margin_by_act` 做盲目权重拟合。引擎覆盖率（`scripts/report_engine_coverage.py`）由 `0.6.0` 的 `772/1271` 提升至 **`804/1271 (63%)`**（`+32` 实体：`IRONCLAD 69%`、`SILENT 68%`、`DEFECT 77%`、`REGENT 70%`、`NECROBINDER 64%`、`FOOL 65%`、`CURSE 78%`、`RELIC 76%`）。
 
 ### 4.3 Wave 1C 实施记录
 
-待实现。
+已合入 `main`（提交 `5a34e38`，2026-12-24）：
+
+- **复盘证据完整性与分母卫生**：经 `cards_gained` 恢复商店职业牌记录并封堵 `bought_unscored -> Grade B` 泄漏；将回放告警与 `EXTRA_REST_OPTION_RELICS` 透传至 `_evidence()`；将 Grade C 严格排除出 `decisions_scored`；`_deck_key` 纳入附魔跟踪；阵亡幕回退顶层 Boss 解析；对 `what_if` 结果去重。
+- **CLI、MCP 与 AI Coach 安全加固**：修复 `realtime/post_run_review.py --out` 参数处理；为 MCP `review_run` 增加路径/大小沙箱；在 `coach/` 中固化 `AGENT_TOOLS` 允许列表并实现 Critic fail-closed `[parse_error]`。
+- **评测统计卫生**：在 `review/benchmark_stats.py` 实现按局聚类 Bootstrap（run-level cluster bootstrap）。
+- **Coach 本地校验**：`npm --prefix coach` 下 `typecheck` PASS、`build` PASS、本地非 MCP 单测 **`57 / 57` PASS**（含 MCP 的 `engine.test.ts` 全量 `60 / 60` 由 GitHub Actions CI `coach` 任务核验）。
 
 ### 4.4 Wave 2 全量发行门禁、安装包产物与 CI 证据
 
-待实现。
+2026-12-26 已完成 Wave 1A（`7ffd7b1`）、Wave 1B（`4a4fee6`）、Wave 1C（`5a34e38`）与 Wave 2（`7379099` 退役未使用的 `combat_calibration.json` + `0.7.0-alpha.0` 发布同步）集成，本地全量发行门禁、桌面安装包构建与离线评测全部通过：
+
+- **发行身份（[`packaging/compatibility.json`](../../../packaging/compatibility.json)）**：
+  - `guide.version`: `0.7.0-alpha.0`，`mod.version`: `0.7.0`（`STS2GuideReadOnlyExporter`），`game.version`: `0.115.0`（`sts2.dll` SHA-256 不变：`395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`）；
+  - `policy.bundle_version`: `extended-decision-policy-v15`（`card_reward:deck_fitness_3_3`、`route:mode_aware_risk_v7`、`merchant_deck_fitness_v11`、`campfire_structured_v10`、`neow_relic_choice_v9`、`event_structured_allowlist_v9`、`deck_edit:structured_targets_v9`）；
+  - 发行 SQLite 模板（`build/release/sts2-guide-template.db`）：`database_sha256` 为 `7cedeea0a2dafb8bc5a72b54419bdb16f06e1d0868a1eb8d47b1c1af2b4838bc`，`snapshot_id` 为 `knowledge-2e4bfb527ed48fef-facts-8f5a909193363077-params-04c428da318425c3`；
+  - `release_fingerprint`: `e24da2cf3c8fb718c2809dc106b33f9476f6030593e2503e47681ab897707ee1`。
+- **全量构建与门禁**（`scripts/build_public_beta.ps1`）：
+  - **全量 Python/Mod/Godot 门禁**：**`1,078 / 1,078` PASS**（耗时 `235.226s`，0 失败 / 0 错误 / 0 跳过），含 `ModBehaviorTests`、无头 Godot Mono 4.5.1 `DrawerLayoutTests` 与 `Wave1BEngineHardeningTests`；
+  - **Mod `0.7.0` 三件套编译**：**`0` 警告、`0` 错误**
+    - `STS2GuideReadOnlyExporter.dll`（`357,376` bytes，SHA-256 `7cf40ba2eeff18f22e2eb5db6b2fdff84a0e334e090cb5f8a3a8e468df9507d1`）；
+    - `STS2GuideReadOnlyExporter.json`（`355` bytes，SHA-256 `6aaf89cee4aa347ff40a23fd435aeec4ac4931a731ccfcf0190c7f13f9b4958c`）；
+    - `STS2GuideReadOnlyExporter.pck`（`692` bytes，SHA-256 `3e40a2fcc58cbba2cb16d2e76836c4ad85a259741d541986108cab017206b966`）；
+  - **冻结 EXE**：`dist\STS2 Guide.exe`（`70,939,462` bytes，SHA-256 `09d730ebf7f07de14238370dab152a738227e66ae91fa95bec2e4fa794e546c2`），`--startup-check` exit `0`（已从 PyInstaller 规格移除未使用的 `combat_calibration.json`）；
+  - **Inno Setup 6 安装包**：`dist\installer\STS2-Guide-0.7.0-alpha.0-win-x64-setup.exe`（`72,334,347` bytes，SHA-256 `a458793f7da0ef7eecf5be3fd374989703d1c905cc293bf49499595fbc2f6a17`）；
+  - **Payload 审计**：`scripts/audit_public_beta.py` PASS（`dist\release-manifest.json`）。
+- **离线决策评测报告**（[`docs/eval/070-hardening-and-cross-decision-report.md`](../../eval/070-hardening-and-cross-decision-report.md)）：
+  - Golden（`79` 题 / `8` 局）：V3 `33/79 (41.8%)`、V4 `32/79 (40.5%)`、`obvious_errors_first = 0`、V3 跳过 `36/79 (45.6%)` 对参照 `32/79 (40.5%)`（`+5.5 pp`）；
+  - Stratified（`260` 题 / `26` 局）：V3 `121/260 (46.5%)`、V4 `121/260 (46.5%)`、第 2 幕跳过 `80/97 (82.5%)` 对玩家 `51/97 (52.6%)`（引擎跳过/玩家拿牌 `33`，反向 `4`）；
+  - 跨决策一致性：免费拒绝却在商店购买 `0/504 (0.00%)`，6 角色 Smith/Event/DeckEdit 与路线可达性门禁 PASS，10 局 dev runs 证据 `A/B/C = 15/218/16`（Grade C 排除出已判定分母），留出 `1791474137.run` Tier-1（`F15-card, F12-card, F09-card, F02-card`）全部 Grade A PASS。
+- **待核验与实机边界**：推送后仍待确认 GitHub Actions CI `3/3` 全绿（含 `coach` 全量 `60/60` over MCP）；本机 `STS2-Guide-0.7.0-alpha.0-win-x64-setup.exe` / Mod `0.7.0` 三件套安装核对与覆盖全部 6 角色（含 `FOOL`）及 7 类决策的 Steam `v0.115.0` 局内实机验收**尚未执行**。
 
 ### 4.5 独立审查结论
 
-待实现。
+待推送后确认 GitHub Actions CI `3/3` 全绿并完成独立审查；本机安装核对与 Steam `v0.115.0` 局内实机验收仍待执行，强制实机门禁生效。

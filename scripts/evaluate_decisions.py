@@ -29,7 +29,7 @@ from review.engine import Engine
 from review.run_review import review_file
 
 COACH = ROOT / "coach/eval"
-REPORT = ROOT / "docs/eval/060-act2-and-cross-decision-report.md"
+REPORT = ROOT / "docs/eval/070-hardening-and-cross-decision-report.md"
 HOLDOUT = "1791474137"
 
 
@@ -291,7 +291,7 @@ def evaluate(db):
     engine = Engine(db)
     v4 = DeckFitnessV4Policy(engine.repository)
     lines = [
-        "# 0.6.0 选牌和跨决策离线评测", "",
+        "# 0.7.0 选牌和跨决策离线评测", "",
         f"使用 {engine.deck_fitness.policy_version}（V3），实验对照为 {v4.policy_version}（V4）。"
         "Golden 用确认标签，分层样本用玩家操作，两者单独统计。一致率不代表胜率。两组均无愚者选牌。", "",
         "比例按题统计。差值按局等权，先求各局配对均值差，再整局重采样 10,000 次"

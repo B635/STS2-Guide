@@ -16,7 +16,7 @@ STS2 Guide 是《Slay the Spire 2》的本地、只读、状态驱动策略副�
 
 ## 玩家：当前可测试范围
 
-当前开发候选 **Guide 0.6.0-alpha.0 / Mod 0.6.0** 对应 **Windows、STS2 0.115.0、单人原版内容**（`sts2.dll` SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`，`Policy Bundle v14`）。
+当前开发候选 **Guide 0.7.0-alpha.0 / Mod 0.7.0** 对应 **Windows、STS2 0.115.0、单人原版内容**（`sts2.dll` SHA-256 `395dc11003ea6abed934d9ce13cec62c151715b30399a0d7805978a4e3bdbbf0`，`Policy Bundle v15`）。
 精确身份以 [`packaging/compatibility.json`](packaging/compatibility.json) 为准；游戏更新后
 需要重新验证并更新 Guide，不要绕过兼容检查。**这不是已公开验收的稳定版，7 类决策与多角色完整真机验收仍在进行中。**
 
@@ -24,17 +24,16 @@ STS2 Guide 是《Slay the Spire 2》的本地、只读、状态驱动策略副�
   篝火 `rest_site`、Neow 祝福 `neow_choice`、事件 `event_choice`、牌组编辑 `deck_edit`）供候选包验收，
   包含 67 瓶药水估值、37 个确定性问号事件（59 选项）与动态篝火推荐（含 `Clone`/`Wuppy`）；推荐分是当前局面适合度，不是胜率；
   跳过/离开是正式候选，未知或未建模项保留 `--` 与限制披露。
-- `0.6.0` 核心交付（`TASK-033`）：限时与跨战计数遗物原语（`uses.combats`、`limit: next_combat_only`、`counter: run`，覆盖 `BONE_TEA`/`EMBER_TEA`/`TEA_OF_DISCOURTESY`/`PEN_NIB`/`NUNCHAKU`/`INK_BOTTLE`/`HAPPY_FLOWER`，未知运行期计数显式披露 `relic_runtime_counter_unknown:` 且零实体 ID 硬编码，全量引擎覆盖 `766 → 772/1271`，遗物 `236/315 = 75%`）、
-  `advisor/deck_mechanics.py` Phase 4 零漂移模块化拆出（`2,389 → 1,079` 行，拆出 `advisor/mechanics/{estimates,settlement}.py`）、
-  多决策离线评测与第 2 幕跳过率成对聚类 Bootstrap 诊断（`scripts/evaluate_decisions.py` 与 `docs/eval/060-act2-and-cross-decision-report.md`，0/512 免费拒绝却付费购买、`1791474137.run` Tier-1 一致性通过）、
-  混合模式 UI 升级（`ContextDrawer` 置信度提示、相对基准带符号分差、三层视觉层级与低于基准弱化、展开理由动态重算高度、`316F` 防截断宽度仍 `<= 30%` 视口红线，以及原地只读角标投影与描边对比度优化）、
-  以及商店卡牌商品附魔/折磨 v9 向后兼容协议扩展（可选可空 `enchantment`/`enchantment_amount`/`affliction`/`affliction_amount`，非卡牌商品严格拒绝，与选牌统一实例解析链）。
+- `0.7.0` 核心交付（`TASK-034`）：
+  - **Mod/实时 P0 稳定性加固（Wave 1A）**：修复 Alt+F4 决策中崩溃孤儿状态死锁、`ContextDrawer` 视口 NRE 与延迟重定位、Windows `SharedFileIo`（`FileShare.ReadWrite | Delete`）与 `.host.lock`/spool 序列保序、`RunManager.CleanUp` 重置、`StateEventWriter` 7/8 键父子恢复、事件转战斗清理、商店删牌取消恢复、重掷失效与升级等级限幅 `0..9`；
+  - **评分引擎结构修复与高频通用原语（Wave 1B）**：多流派 `scaling` 归因与 `frontload` 守恒、两阶段循环稀释与 `SELF_POWERS` 生效期、`Sovereign Blade` 重抽与非挤占 `Retain`、`DOUBLE_ENERGY` 与平滑常 CV 能量余量（`cv=0.055`）、`EventPolicy` 6× 升级/删牌尺度对齐、`RelicChoiceValuer` 已审来源修复（+73 件已审遗物）、`enchantment_amount=0` 保留、计数遗物披露与 `"low"` 置信解耦、手持诅咒 Weak/Frail 通用惩罚（`DOUBT`/`SHAME`）及 4 项通用原语（`when: energy_spent`、带过滤条件 `move_card`/`tutor`、职业卡池均值 `add_card:pool`、`add_keyword`），全量引擎覆盖 `772 → 804/1271 (63%)`（+32 实体，零实体 ID 硬编码）；
+  - **赛后复盘、AI Coach 与评测卫生（Wave 1C & Wave 2）**：经 `cards_gained` 恢复商店职业牌并封堵 `bought_unscored -> Grade B` 泄漏、透传回放告警与 `EXTRA_REST_OPTION_RELICS`、Grade C 严格排除出 `decisions_scored`、`_deck_key` 附魔追踪、阵亡幕顶层 Boss 回退、`what_if` 去重、`post_run_review.py --out` 修复、MCP `review_run` 沙箱、Coach `AGENT_TOOLS` 白名单与 Critic fail-closed `[parse_error]`、按局聚类 Bootstrap（`review/benchmark_stats.py`）、退役打包中未使用的 `combat_calibration.json`，以及离线多决策评测（[`docs/eval/070-hardening-and-cross-decision-report.md`](docs/eval/070-hardening-and-cross-decision-report.md)，Golden 79 `obvious_errors_first = 0`、0/504 免费拒绝却商店购买、`1791474137.run` Tier-1 全 Grade A 通过）。
 - 路线可选智能均衡 / 稳健生存 / 激进成长，只画一条主路线，偏离后按实际节点重规划。
 - 界面采用**混合模式**：选牌、商店与牌组编辑在原生候选旁显示只读分数角标（含投影与描边对比度优化）；左侧抽屉展示 Top-5 精简候选
   （含置信度提示、相对“跳过/离开”基准分差与低于基准视觉弱化，可按需展开其余项），长名称可悬停查看，点击候选旁的 `+` / `−` 按需展开至多三条本地评分依据并动态贴合高度
   （非完整模拟或胜率解释，不会替你选择；无可用依据时入口变灰）。
 - 托盘提供一键导出离线赛后 HTML 复盘（含 A/B/C 证据分级，并可选配置 AI Coach 追问）。
-- 多角色（含新角色愚者）共用评分内核，当前已完成 **1,054/1,054 全量门禁**（含无头 Godot Mono 4.5.1 抽屉布局测试与调用本机 `v0.115.0` `sts2.dll` 的 C# 行为测试，含 `MerchantEntryIdentityTests`）、安装包构建（`STS2-Guide-0.6.0-alpha.0-win-x64-setup.exe`）与 payload 审计，**待本机安装与 Steam 局内实机验收**；
+- 多角色（含新角色愚者）共用评分内核，当前已完成 **1,078/1,078 全量门禁**（含无头 Godot Mono 4.5.1 `DrawerLayoutTests`、调用本机 `v0.115.0` `sts2.dll` 的 C# `ModBehaviorTests` 与 `Wave1BEngineHardeningTests`）、Coach 本地 `typecheck`/`build`/`57/57` 非 MCP 单测（含 MCP 的全量 `60/60` 由 GitHub Actions CI `coach` 任务核验）、安装包构建（`STS2-Guide-0.7.0-alpha.0-win-x64-setup.exe`）与 payload 审计，**待本机安装与 Steam 局内实机验收**；
   自动验证不代替实机回归、保存继续和外部试装，不宣称已经全部验收完成。
 
 ## 玩家：安装与运行
@@ -48,7 +47,7 @@ STS2 Guide 是《Slay the Spire 2》的本地、只读、状态驱动策略副�
 4. 在支持的局内决策（选牌、路线、商店、篝火、Neow、事件、牌组编辑）中查看左侧抽屉、原地只读角标或路线；离开后不应保留上一屏建议。
 5. 游戏关闭后 Worker 停止、托盘待机；要结束整个 Guide，请选择托盘“完全退出”。
 
-当前最新候选 **0.6.0-alpha.0 / Mod 0.6.0**（`STS2 0.115.0` / `Policy Bundle v14`）已完成 1,054/1,054 全量门禁、安装包构建与 payload 审计，**尚未安装本机 `0.6.0` 安装包/Mod 三件套，待本机安装与 Steam 局内实机验收**；
+当前最新候选 **0.7.0-alpha.0 / Mod 0.7.0**（`STS2 0.115.0` / `Policy Bundle v15`）已完成 1,078/1,078 全量门禁、安装包构建与 payload 审计，**尚未安装本机 `0.7.0` 安装包/Mod 三件套，待本机安装与 Steam `v0.115.0` 局内实机验收**（执行强制实机门禁：完成覆盖全 6 角色与 7 类决策的实机回归前，不继续堆叠下一版本）；
 各版本真实验证进度与待验收项以 [`docs/project-status.md`](docs/project-status.md) 为准，不能直接继承旧版本或其他角色的结论。
 没有虚构的下载或演示入口。
 
@@ -204,6 +203,10 @@ P0.5 已建立统一 `WorldState`、`DecisionRequest`、决策生命周期、策
 `advisor/deck_mechanics.py` Phase 4 零漂移拆出（`2,389 → 1,079` 行，提取 `advisor/mechanics/{estimates,settlement}.py`）、
 `scripts/evaluate_decisions.py` 多决策评测与第 2 幕跳过率诊断、混合模式 UI 升级（置信度提示、相对基准分差、三层层级与低于基准弱化、展开理由动态贴合高度、角标投影/描边对比度优化）
 以及商店卡牌商品附魔/折磨 v9 向后兼容协议扩展（`1,054/1,054` PASS）。
+0.7.0-alpha.0（`Mod 0.7.0` / `STS2 0.115.0` / `Policy Bundle v15`，`TASK-034`）集中完成实机前离线加固与引擎结构修复：
+Mod/实时链路 Alt+F4 孤儿决策恢复、`ContextDrawer` 视口安全、`SharedFileIo` 与 `.host.lock`/spool 保序、`RunManager.CleanUp` 重置、7/8 键父子恢复及事件/商店/重掷边界加固；
+多流派 `scaling` 归因与 `frontload` 守恒、两阶段循环稀释与 `SELF_POWERS` 生效期、`Sovereign Blade`/非挤占 `Retain`、`DOUBLE_ENERGY` 与平滑常 CV 能量余量、`EventPolicy` 6× 尺度对齐、`RelicChoiceValuer` +73 件已审遗物恢复、`enchantment_amount=0`、计数遗物披露与低置信解耦、手持诅咒通用惩罚及 4 项高频通用原语（引擎覆盖 `772 → 804/1271 (63%)`，零实体 ID 硬编码）；
+复盘 `cards_gained` 商店职业牌恢复、封堵 `bought_unscored -> Grade B` 泄漏、Grade C 排除出 `decisions_scored`、MCP 沙箱、Coach 工具白名单与 Critic fail-closed `[parse_error]`、按局聚类 Bootstrap，以及从冻结 EXE 退役 `combat_calibration.json`（`1,078/1,078` PASS）。
 `enabled` 仅代表开放供候选实机验收，不等于真机验收通过；最新验证状态见 [`docs/project-status.md`](docs/project-status.md)。
 
 ## 实时架构

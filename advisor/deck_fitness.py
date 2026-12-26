@@ -698,7 +698,7 @@ def _legacy_payload(
     status: str,
     extra: Mapping,
     *,
-    method: str = "deck_fitness_3_2",
+    method: str = "deck_fitness_3_3",
 ) -> dict:
     """The schema-bound legacy ``advice`` object. The Mod reads the generic
     recommendation; ``known`` and ``decision_status`` mark every number here
