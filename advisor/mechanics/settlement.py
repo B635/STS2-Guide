@@ -36,8 +36,10 @@ class _Totals:
     heal: float = 0.0
     hp_loss: float = 0.0
     strength_flat: float = 0.0
+    strength_once: float = 0.0
     strength_rate: float = 0.0
     dexterity_flat: float = 0.0
+    dexterity_once: float = 0.0
     dexterity_rate: float = 0.0
     vigor: float = 0.0
     aim: float = 0.0               # Fool Aim (next powered arrow attack, per hit)
@@ -55,16 +57,23 @@ class _Totals:
     fixed_turn_energy: Dict[int, float] = field(default_factory=dict)  # net energy on fixed turns (1, 2, 3...)
     vulnerable: float = 0.0
     weak: float = 0.0
+    self_weak: float = 0.0
+    self_frail: float = 0.0
     poison_single: float = 0.0
     poison_all: float = 0.0
     exhausts: float = 0.0
     ethereal_exhausts: float = 0.0
+    non_status_exhausts: float = 0.0
+    ethereal_granted: float = 0.0
+    retained_granted: float = 0.0
+    sly_granted: float = 0.0
     discards: float = 0.0
     chosen_discards: float = 0.0    # the player picks which card (Sly first)
     block_events: float = 0.0
     self_damage_events: float = 0.0
     temp_strength: float = 0.0
     focus_flat: float = 0.0
+    focus_once: float = 0.0
     focus_rate: float = 0.0
     channels: Dict[str, float] = field(default_factory=dict)
     orb_passives: Dict[str, float] = field(default_factory=dict)
@@ -74,6 +83,10 @@ class _Totals:
     orb_single: float = 0.0
     orb_all: float = 0.0
     orb_random: float = 0.0
+    orb_scaling: float = 0.0
+    forge_scaling: float = 0.0
+    poison_scaling: float = 0.0
+    power_scaling: float = 0.0
     osty_single: float = 0.0
     osty_all: float = 0.0
     osty_random: float = 0.0
@@ -149,6 +162,7 @@ class _Settlement:
         self._estimate(previous, plays, drawn)
         # Copies share one profile: resolved once, applied for each copy
         # (``_apply`` is linear in the number of applications).
+        first_turn = min(turns, (self.size / max(drawn, 1e-9) + 1.0) / 2.0)
         card_peak_energy: Dict[int, float] = {}
         card_peak_loss: Dict[int, float] = {}
         for key, card, copies in self.entries:
@@ -160,9 +174,11 @@ class _Settlement:
             prior_damage = 0.0
             prior_draw = 0.0
             for effect, kind, dynamic in card.play_effects:
+                forge_added = 0.0
                 if self.forge_bonus and kind == "damage":
                     blade = self.situation.sovereign_blade
                     if blade is not None and card.card_id == blade.card_id:
+                        forge_added = self.forge_bonus
                         effect = {**effect, "amount": float(effect.get("amount") or 0.0) + self.forge_bonus}
                 if not dynamic and card_x is None and not card.uses_damage:
                     times = rate * copies
@@ -176,6 +192,8 @@ class _Settlement:
                             if times > 0:
                                 dealt = float(effect.get("amount") or 0.0) * hits * times
                                 setattr(totals, target, getattr(totals, target) + dealt)
+                                if forge_added > 0.0:
+                                    totals.forge_scaling += forge_added * hits * times
                             continue
                     if kind == "block" and not effect.get("times") and not effect.get("unpowered"):
                         if times > 0:
@@ -202,12 +220,24 @@ class _Settlement:
                             if resolved.get("source") != "arrow":
                                 totals.non_arrow_hits += hits
                 applied_times = rate * chance * copies
+                if forge_added > 0.0 and kind == "damage" and applied_times > 0.0:
+                    totals.forge_scaling += forge_added * self._hits(resolved, card_x) * applied_times
                 if (self.all_targets and kind == "damage"
                         and resolved.get("target", "single") == "single"):
                     converted = applied_times * self.all_targets.get(card.card_id, 0.0)
                     self._apply(totals, {**resolved, "target": "all"}, converted, card_x)
                     applied_times -= converted
-                self._apply(totals, resolved, applied_times, card_x)
+                once_share = None
+                if (
+                    card.once_per_fight
+                    and kind == "apply_power"
+                    and resolved.get("target") == "self"
+                    and SELF_POWERS.get(resolved.get("power")) not in {None, "vigor", "aim", "stretch"}
+                ):
+                    played_prob = min(1.0, rate * turns) * chance * copies
+                    start = 1.0 if card.innate else first_turn
+                    once_share = played_prob * max(0.0, turns - start + 1.0) / turns
+                self._apply(totals, resolved, applied_times, card_x, once_share=once_share)
                 if kind == "damage" and card.uses_damage:
                     prior_damage += self._expected_effect_damage(resolved, card, card_x, chance)
                 elif kind in {"draw", "tutor"}:
@@ -267,11 +297,15 @@ class _Settlement:
         x_value: Optional[float],
         persist_share: Optional[float] = None,
         from_event: bool = False,
+        once_share: Optional[float] = None,
+        power_event: bool = False,
     ) -> None:
         """Add ``times`` (per turn) applications of one effect.
 
         ``persist_share`` marks a one-off gain held for that share of the
         fight (combat start: 1). Self Strength/Dexterity then count as flat.
+        ``once_share`` marks a played ``once_per_fight`` card's persistent
+        self-power uptime across the fight.
         """
 
         amount = float(effect.get("amount") or 0.0)
@@ -288,10 +322,13 @@ class _Settlement:
             elif times > 0:
                 totals.upgrades += instances * times
             return
-        if kind == "apply_power" and effect.get("target") == "self" and persist_share is not None:
+        if kind == "apply_power" and effect.get("target") == "self":
             name = SELF_POWERS[effect["power"]]
-            if name not in {"vigor", "aim", "stretch"}:
+            if persist_share is not None and name not in {"vigor", "aim", "stretch"}:
                 setattr(totals, f"{name}_flat", getattr(totals, f"{name}_flat") + amount * persist_share)
+                return
+            if once_share is not None and name not in {"vigor", "aim", "stretch"}:
+                setattr(totals, f"{name}_once", getattr(totals, f"{name}_once") + amount * once_share)
                 return
         if times <= 0:
             return
@@ -311,6 +348,8 @@ class _Settlement:
                 bucket = target
             dealt = amount * hits * times
             setattr(totals, bucket, getattr(totals, bucket) + dealt)
+            if power_event and dealt > 0.0 and turns > 1.0:
+                totals.power_scaling += dealt * (turns - 1.0) / turns
             if effect.get("source") == "arrow" and not _is_unpowered_damage(effect):
                 totals.arrow_damage += dealt
                 totals.arrow_aim_hits += hits * float(effect.get("aim_multiplier") or 1.0) * times
@@ -382,6 +421,17 @@ class _Settlement:
             totals.slot_gain += amount * times
         elif kind == "tutor":
             totals.draw += amount * times
+            if effect.get("upgrade_moved") and amount > 0.0:
+                totals.upgrades += amount * times
+        elif kind == "add_keyword":
+            granted = float(effect.get("resolved_count") or 0.0) * times
+            kw = effect.get("keyword")
+            if kw == "Retain":
+                totals.retained_granted += granted
+            elif kw == "Sly":
+                totals.sly_granted += granted
+            elif kw == "Ethereal":
+                totals.ethereal_granted += granted
         elif kind == "top_deck":
             moved = float(effect.get("moved") or 0.0)
             if moved > 0.0:
@@ -410,6 +460,8 @@ class _Settlement:
             totals.exhausts += count * times
             if (effect.get("filter") or {}).get("card_type") == "Status":
                 totals.status_exhausts += count * times
+            else:
+                totals.non_status_exhausts += count * times
         elif kind == "discard":
             count = float(effect.get("count") if effect.get("count") is not None else 1)
             totals.discards += count * times
@@ -434,6 +486,8 @@ class _Settlement:
                     totals.doom_single += amount * times
             elif power == "Poison":
                 dealt = _poison_dealt(amount, turns) * times
+                immediate = min(dealt, max(0.0, amount) * times)
+                totals.poison_scaling += max(0.0, dealt - immediate)
                 if target == "all_enemies":
                     totals.poison_all += dealt
                 else:
@@ -549,6 +603,8 @@ class _Settlement:
             if mechanic["effect"].get("per") == "star spent" or mechanic.get("every"):
                 return totals.stars_spent
             return totals.star_payments
+        if when == "energy_spent":
+            return self.energy_spent
         if when == "card_played":
             flt = mechanic.get("filter") or {}
             rate = sum(
@@ -696,6 +752,15 @@ class _Settlement:
                     "opening_turn" if when == "turn_start" and mechanic.get("turns") == [1] else when
                 )
                 effect = {**effect, "instances": self._upgrade_instances(effect, moment)}
+            elif effect.get("kind") == "tutor":
+                effect = {**effect, "amount": self._tutor_takes(effect, None, moment=mechanic["when"])}
+            elif effect.get("kind") == "add_keyword":
+                effect = {
+                    **effect,
+                    "resolved_count": self._add_keyword_targets(
+                        effect, None, trigger_filter=mechanic.get("filter"),
+                    ),
+                }
             if mechanic["when"] == "combat_start":
                 self._apply(totals, effect, share / turns, None, persist_share=share, from_event=True)
                 if effect.get("kind") == "energy" and share > 0.0 and owner is not _DUP_OWNER:
@@ -710,10 +775,14 @@ class _Settlement:
             rate = self._event_rate(mechanic, plays, drawn, block_estimate, totals, x_value)
             fired_share, persist = _schedule(mechanic, turns)
             times = _triggers_per_turn(mechanic, rate, turns) * fired_share * share
+            is_power_event = owner is not None and mechanic["when"] in {"turn_start", "turn_end"}
             if mechanic["when"] == "turn_start" and persist is not None:
-                self._apply(totals, effect, times, None, persist_share=persist * share, from_event=True)
+                self._apply(
+                    totals, effect, times, None,
+                    persist_share=persist * share, from_event=True, power_event=is_power_event,
+                )
             else:
-                self._apply(totals, effect, times, None, from_event=True)
+                self._apply(totals, effect, times, None, from_event=True, power_event=is_power_event)
             if effect.get("kind") == "energy" and times > 0.0 and owner is not _DUP_OWNER:
                 amt = float(effect.get("amount") or 0.0)
                 if amt > 0.0 and mechanic["when"] == "card_played":
@@ -801,7 +870,7 @@ class _Settlement:
         temporary = sum(
             float(m.get("add") or 0.0) * w for m, w in self.modifiers if m["modifier"] == "focus"
         )
-        return totals.focus_flat + totals.focus_rate * growth + temporary
+        return totals.focus_flat + totals.focus_once + totals.focus_rate * growth + temporary
 
     def _apply_orbs(self, totals: _Totals) -> None:
         """Channeled orbs over a fight (OrbCmd.Channel, OrbModel facts).
@@ -899,7 +968,22 @@ class _Settlement:
         kind = effect.get("kind")
         if kind == "damage":
             target = {"all": "all", "random": "random"}.get(effect.get("target"), "single")
-            setattr(totals, f"orb_{target}", getattr(totals, f"orb_{target}") + value * times)
+            dealt = value * times
+            setattr(totals, f"orb_{target}", getattr(totals, f"orb_{target}") + dealt)
+            # Focus-driven and Dark-charge growth above the 0-focus/age-0 base
+            # moves into scaling (conserved against frontload).
+            if "evoke_value" in state:
+                base_val = float(state["evoke_value"].get("initial") or base)
+            elif "passive_value" in state:
+                initial = float(state["passive_value"].get("initial") or base)
+                steps = max(1, int(round(age)))
+                base_val = (
+                    sum(max(0.0, initial - i) for i in range(steps)) / steps
+                    if part == "passive" else 2.0 * max(0.0, initial - steps)
+                )
+            else:
+                base_val = max(0.0, base)
+            totals.orb_scaling += max(0.0, value - base_val) * times
         elif kind == "block":
             totals.block += value * times
             totals.block_events += times

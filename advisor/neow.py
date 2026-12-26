@@ -123,7 +123,8 @@ class NeowPolicy:
         (a between-fight drawback), so the recommended option being partly
         scored counts too."""
 
-        if any(not g.startswith("encounter_pool_partial:") for g in shared):
+        non_locking = ("encounter_pool_partial:", "relic_runtime_counter_unknown:")
+        if any(not g.startswith(non_locking) for g in shared):
             return "low"
         if any(g.startswith("capture_warning:") for g in recommendation.data_gaps):
             return "low"

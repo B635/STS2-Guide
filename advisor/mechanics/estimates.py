@@ -111,25 +111,112 @@ class _Estimates:
         mean = self.estimates["hand_size"] * max(0, matching) / max(1.0, self.pass_size - 1.0)
         return _expected_taken(float(effect.get("count") or 0.0), mean)
 
-    def _draw_pile_takes(self, effect: Mapping, card: CardProfile) -> float:
-        """Cards a filtered move from the draw pile into the hand finds
-        (Locked In, Secret Technique, Secret Weapon). Zero when the deck has
-        no other matching cards."""
+    def _matches_tutor_filter(self, card: CardProfile, flt: Mapping) -> bool:
+        if "card_type" in flt:
+            ct = flt["card_type"]
+            if isinstance(ct, (list, tuple)):
+                if card.card_type not in ct:
+                    return False
+            elif card.card_type != ct:
+                return False
+        if "tag" in flt and flt["tag"] not in card.tags:
+            return False
+        if "card" in flt and card.card_id != str(flt["card"]).upper():
+            return False
+        if "x_cost" in flt and card.x_cost != bool(flt["x_cost"]):
+            return False
+        if "cost" in flt:
+            c_cost = self._cost(card)
+            if c_cost is None or abs(c_cost - float(flt["cost"])) > 1e-9:
+                return False
+        return True
+
+    def _tutor_takes(
+        self, effect: Mapping, card: Optional[CardProfile], *, moment: str = "play",
+    ) -> float:
+        """Cards a filtered move from draw, discard, or any non-hand pile into
+        hand finds (Locked In, Secret Technique, Secret Weapon, All For One,
+        Summon Forth, Aggression). Zero when the deck has no matching cards."""
 
         flt = effect.get("filter") or {}
-        if "card_type" in flt:
-            card_type = flt["card_type"]
-            matching = sum(1 for c in self.known if c.card_type == card_type)
-            if card.card_type == card_type and id(card) in self.known_set:
-                matching -= 1
-        elif "tag" in flt:
-            tag = flt["tag"]
-            matching = sum(1 for c in self.known if tag in c.tags)
-            if tag in card.tags and id(card) in self.known_set:
-                matching -= 1
-        else:
+        if not flt:
             return 0.0
-        mean = self.estimates["draw_pile"] * max(0, matching) / max(1.0, self.pass_size - 1.0)
+        scope = effect.get("scope") or "draw"
+        matching = sum(1.0 for c in self.known if self._matches_tutor_filter(c, flt))
+        own = 0.0
+        if card is not None and id(card) in self.known_set:
+            own = 1.0
+            if self._matches_tutor_filter(card, flt):
+                matching = max(0.0, matching - 1.0)
+        denom = max(1.0, self.pass_size - own)
+        if scope == "any_non_hand":
+            non_hand_share = max(0.0, self.pass_size - self.pass_drawn) / max(1.0, self.pass_size)
+            mean = matching * non_hand_share
+            if (
+                self.blade is not None
+                and self._matches_tutor_filter(self.blade, flt)
+                and (self.forge_bonus > 0.0 or self.rates.get(id(self.blade), 0.0) > 0.0)
+            ):
+                blade_exists = min(1.0, self.rates.get(id(self.blade), 0.0) * self.situation.fight_turns)
+                mean += blade_exists * max(0.0, 1.0 - self.per_turn)
+        elif scope == "discard":
+            turns = self.situation.fight_turns
+            pile = self.estimates.get("discard_pile", max(0.0, self.pass_size - self.pass_drawn) / 2.0)
+            if moment == "turn_start":
+                pile *= max(0.0, turns - 1.0) / max(1.0, turns)
+            mean = pile * matching / denom
+        else:
+            pile = self.estimates.get("draw_pile", max(0.0, self.pass_size - self.pass_drawn) / 2.0)
+            mean = pile * matching / denom
+        if effect.get("choice") == "all" or effect.get("count") == "all":
+            return min(mean, self.estimates.get("hand_space", 10.0))
+        return _expected_taken(float(effect.get("count") or 0.0), mean)
+
+    def _draw_pile_takes(self, effect: Mapping, card: CardProfile) -> float:
+        return self._tutor_takes(effect, card)
+
+    def _add_keyword_targets(
+        self,
+        effect: Mapping,
+        card: Optional[CardProfile],
+        *,
+        trigger_filter: Optional[Mapping] = None,
+    ) -> float:
+        """Expected cards receiving a granted keyword (Retain, Sly, Ethereal)."""
+
+        kw = effect.get("keyword")
+        flt = effect.get("filter") or {}
+        if effect.get("card") == "the played card":
+            tf = trigger_filter or {}
+            ct = tf.get("card_type")
+            pool = [c for c in self.known if ct is None or c.card_type == ct]
+            if not pool:
+                return 0.0
+            eligible = sum(1 for c in pool if not (
+                (kw == "Sly" and c.sly) or (kw == "Retain" and c.retain) or (kw == "Ethereal" and c.ethereal)
+            ))
+            return eligible / len(pool)
+        ct = flt.get("card_type")
+        not_kw = flt.get("not_keyword") or (kw if flt.get("not_already_sly_this_turn") else None)
+
+        def _eligible(c: CardProfile) -> bool:
+            if ct is not None and c.card_type != ct:
+                return False
+            if not_kw == "Retain" and c.retain:
+                return False
+            if not_kw == "Sly" and c.sly:
+                return False
+            if not_kw == "Ethereal" and c.ethereal:
+                return False
+            return True
+
+        matching = sum(1.0 for c in self.known if _eligible(c))
+        own = 0.0
+        if card is not None and id(card) in self.known_set:
+            own = 1.0
+            if _eligible(card):
+                matching = max(0.0, matching - 1.0)
+        mean = self.estimates["hand_size"] * matching / max(1.0, self.pass_size - own)
         return _expected_taken(float(effect.get("count") or 0.0), mean)
 
     def _expected_effect_damage(
@@ -277,8 +364,9 @@ class _Estimates:
         self.estimates = {
             "orb_count": previous.orbs_held,
             "distinct_orb_types": previous.orb_kinds,
-            "ethereal_cards_played_this_combat": sum(
-                n * last.get(id(c), 0.0) for c, n in self.copies if c.ethereal
+            "ethereal_cards_played_this_combat": (
+                sum(n * last.get(id(c), 0.0) for c, n in self.copies if c.ethereal)
+                + previous.ethereal_granted * 0.5
             ) * elapsed,
             "stars_gained_this_turn": previous.stars,
             "cards_drawn_this_turn_outside_hand_draw": max(0.0, previous.draw + previous.replaced),
@@ -308,7 +396,7 @@ class _Estimates:
             "enemy_vulnerable": previous.vulnerable,
             "vulnerable_uptime": min(1.0, previous.vulnerable),
             "weak_uptime": min(1.0, previous.weak),
-            "strength": previous.strength_flat + previous.strength_rate * elapsed,
+            "strength": previous.strength_flat + previous.strength_rate * elapsed + previous.strength_once,
             "strike_cards": float(sum(1 for c in self.known if "Strike" in c.tags)),
             "hand_size": hand,
             "hp_loss_events": hit * elapsed,
@@ -399,7 +487,9 @@ class _Estimates:
         if effect.get("kind") == "upgrade_cards":
             resolved["instances"] = self._upgrade_instances(effect, "play", card)
         elif effect.get("kind") == "tutor":
-            resolved["amount"] = self._draw_pile_takes(effect, card)
+            resolved["amount"] = self._tutor_takes(effect, card)
+        elif effect.get("kind") == "add_keyword":
+            resolved["resolved_count"] = self._add_keyword_targets(effect, card)
         elif effect.get("kind") == "top_deck" and effect.get("scope") == "discard":
             resolved["moved"] = _expected_taken(
                 float(effect.get("count") or 0.0), self.estimates["discard_pile"],
@@ -435,8 +525,8 @@ class _Estimates:
         estimates["melody_cards_in_combat"] = self.deck_counts["melody_cards"]
         estimates["cho_or_ki_cards_in_combat"] = self.deck_counts["cho_or_ki_cards"]
         estimates["x_value"] = self.card_x.get(id(card), self.x_value)
-        # Energy left after paying for this card, at an average moment.
-        estimates["energy_after_cost"] = max(0.0, self.supply - (self._cost(card) or 0.0)) / 2.0
+        # Energy left after paying for this card when played at the start of the turn.
+        estimates["energy_after_cost"] = max(0.0, self.supply - (self._cost(card) or 0.0))
         # Damage kept from the cards its earlier plays exhausted (Thrash).
         estimates["own_exhausted_damage"] = estimates["own_previous_plays"] * self._exhausted_damage(card)
         if id(card) in self.status_clearers:

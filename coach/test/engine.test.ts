@@ -22,7 +22,7 @@ describe("engine over MCP", () => {
 
   it("scores a run and lists its strict flags with details", async () => {
     const result = await prepass(engine, RUN);
-    expect(result.summary.tier1).toEqual(["F15-card", "F09-card", "F02-card"]);
+    expect(result.summary.tier1).toEqual(["F15-card", "F12-card", "F09-card", "F02-card"]);
     expect(result.flags.map((f) => f.id)).toEqual(result.summary.tier1);
     for (const flag of result.flags) {
       expect(flag.options.map((o) => o.id)).toContain(flag.chosen);

@@ -93,6 +93,9 @@ class CardProfile:
     star_x: bool = False            # variable X star cost (e.g. Stardust)
     held_hp_loss: float = 0.0       # unplayable card still in hand at turn end
     draw_energy_loss: float = 0.0   # only when this card itself was drawn
+    held_weak: float = 0.0          # Weak applied to owner if held at turn end
+    held_frail: float = 0.0         # Frail applied to owner if held at turn end
+    rarity: str = ""                # lowercase rarity_key when available (e.g. "basic")
 
     @cached_property
     def uses_stars(self) -> bool:
@@ -169,30 +172,351 @@ class Situation:
     status_cards: float = 0.0             # cards enemies add to the player's piles per turn
 
 
-def _mechanic_cards(repository: RelationalRepository, mechanic: Mapping) -> tuple[dict, tuple]:
-    """Resolve a mechanic's ``add_card`` of a named card to a ``generate``
-    effect carrying the card's profile; pools and copies stay unsupported."""
+_CHARACTER_COLORS = frozenset({"ironclad", "silent", "defect", "necrobinder", "regent", "fool"})
+
+
+def _parse_pool_spec(
+    effect: Mapping,
+    owner_color: Optional[str],
+    upgraded: bool,
+) -> Optional[tuple[str, Optional[str], Optional[str], object, bool, int, Optional[str]]]:
+    """Parse a structured ``add_card`` ``pool`` spec into
+    ``(color, card_type, rarity, free_mode, gen_upgraded, choose_from, exclude_card)``.
+
+    Returns ``None`` when the pool uses filters, recipients, or sources the
+    engine does not conservatively model.
+    """
+
+    pool = effect.get("pool")
+    if pool is None or effect.get("recipient") == "ally":
+        return None
+    if effect.get("count_from") or effect.get("count_scale"):
+        return None
+    flt = effect.get("filter")
+    if flt is not None:
+        if not isinstance(flt, Mapping) or set(flt) - {"card_type", "rarity", "exclude_card"}:
+            return None
+    else:
+        flt = {}
+    card_type: Optional[str] = flt.get("card_type") if isinstance(flt.get("card_type"), str) else None
+    rarity: Optional[str] = str(flt["rarity"]).lower() if isinstance(flt.get("rarity"), str) else None
+    exclude_card: Optional[str] = str(flt["exclude_card"]).upper() if isinstance(flt.get("exclude_card"), str) else None
+
+    if isinstance(pool, Mapping):
+        if set(pool) - {"source", "distinct", "card_type", "rarity", "allowed_in_run"}:
+            return None
+        source = str(pool.get("source") or "").lower()
+        if source == "colorless":
+            color = "colorless"
+        elif source == "character":
+            color = owner_color if owner_color in _CHARACTER_COLORS else None
+        else:
+            return None
+        if isinstance(pool.get("card_type"), str):
+            card_type = pool["card_type"]
+        if isinstance(pool.get("rarity"), str):
+            rarity = pool["rarity"].lower()
+    elif isinstance(pool, str):
+        low = pool.lower()
+        # Reject complex pool predicates not represented by (color, card_type, rarity).
+        if any(tok in low for tok in ("energycost", "tags contain", "other_characters", "remove the owner")):
+            return None
+        if "colorless" in low:
+            color = "colorless"
+        elif "character" in low:
+            color = owner_color if owner_color in _CHARACTER_COLORS else None
+        else:
+            return None
+        if card_type is None:
+            if any(tok in low for tok in ("power card", "power type", ": power")):
+                card_type = "Power"
+            elif any(tok in low for tok in ("attack card", "attack type", ": attack")):
+                card_type = "Attack"
+            elif any(tok in low for tok in ("skill card", "skill type", ": skill")):
+                card_type = "Skill"
+        if rarity is None:
+            if "common rarity" in low:
+                rarity = "common"
+            elif "uncommon rarity" in low:
+                rarity = "uncommon"
+            elif "rare rarity" in low:
+                rarity = "rare"
+    else:
+        return None
+    if not color:
+        return None
+    free_mode = effect.get("free")
+    follows_upgrade = any(effect.get(k) for k in (
+        "upgraded_if_self_upgraded", "upgraded_if_this_upgraded", "upgraded_result_if_upgraded",
+    ))
+    gen_upgraded = bool(effect.get("upgraded_generated") or (follows_upgrade and upgraded))
+    choose_from = int(effect.get("choose_from") or 0)
+    choice = str(effect.get("choice") or "")
+    if choose_from <= 1 and choice.startswith("choose_1_of_"):
+        tail = choice.rsplit("_", 1)[-1]
+        if tail.isdigit():
+            choose_from = int(tail)
+    return color, card_type, rarity, free_mode, gen_upgraded, choose_from, exclude_card
+
+
+def _pool_mean_profile(
+    repository: RelationalRepository,
+    color: str,
+    card_type: Optional[str],
+    rarity: Optional[str],
+    free_mode: object,
+    gen_upgraded: bool,
+    choose_from: int,
+    exclude_card: Optional[str] = None,
+    add_keyword: Optional[str] = None,
+) -> Optional[CardProfile]:
+    """Conservative average-card profile over an unlocked IL-verified pool.
+
+    Cached on the repository because release facts do not change within a run.
+    """
+
+    cache = repository.__dict__.setdefault("_pool_mean_profile_cache", {})
+    key = (color, card_type, rarity, str(free_mode), gen_upgraded, choose_from >= 3, exclude_card, add_keyword)
+    if key in cache:
+        return cache[key]
+    in_progress = repository.__dict__.setdefault("_pool_mean_in_progress", set())
+    if key in in_progress:
+        return None
+    in_progress.add(key)
+    try:
+        if color in _CHARACTER_COLORS:
+            entries = repository.card_reward_pool(color.upper())
+        else:
+            entries = [
+                (cid, r) for cid, r in repository.character_cards(color)
+                if r in {"common", "uncommon", "rare"}
+            ]
+        profiles: list[CardProfile] = []
+        for cid, card_rarity in entries:
+            if rarity is not None and card_rarity != rarity:
+                continue
+            if exclude_card and cid.upper() == exclude_card:
+                continue
+            fact = repository.find_assembly_fact("cards", cid)
+            if fact is None or fact.get("status") != "converted" or fact.get("multiplayer_only"):
+                continue
+            if card_type is not None and str(fact.get("card_type") or "") != card_type:
+                continue
+            prof, _ = card_profile(repository, cid, 1 if gen_upgraded else 0, _depth=1)
+            if prof is not None and prof.card_type not in NOT_UPGRADABLE_TYPES:
+                profiles.append(prof)
+    finally:
+        in_progress.discard(key)
+    if not profiles:
+        cache[key] = None
+        return None
+
+    n = float(len(profiles))
+    # Random pool picks fit a deck worse than drafted cards; choose-1-of-3 filters duds.
+    discount = 0.85 if choose_from >= 3 else 0.75
+    costs = [c.cost for c in profiles if c.cost is not None and not c.x_cost]
+    avg_cost = 0.0 if free_mode in (True, "this_turn", "combat") else (
+        sum(costs) / len(costs) if costs else 1.0
+    )
+
+    dmg = unpowered_dmg = block = draw = energy = 0.0
+    self_powers: dict[str, float] = {}
+    enemy_powers: dict[str, float] = {}
+    orbs: dict[str, float] = {}
+    orb_slots = summon = forge = stars = 0.0
+    power_turn_dmg = power_turn_block = power_turn_draw = power_turn_energy = 0.0
+    power_turn_str = power_turn_focus = power_turn_poison = 0.0
+
+    for prof in profiles:
+        for e in prof.effects:
+            if e.get("per_x") or e.get("hits_x") or e.get("scale") or e.get("hits_scale") or e.get("condition"):
+                continue
+            kind = e.get("kind")
+            amt = float(e.get("amount") or 0.0)
+            if kind == "damage" and amt > 0:
+                hits = float(e.get("hits") or 1.0)
+                if e.get("powered") is False or e.get("unpowered"):
+                    unpowered_dmg += amt * hits
+                elif e.get("source") not in {"osty", "arrow"}:
+                    dmg += amt * hits
+            elif kind == "block" and amt > 0:
+                reps = float(e.get("times") or 1.0) if isinstance(e.get("times"), (int, float)) else 1.0
+                block += amt * reps
+            elif kind == "draw" and amt > 0:
+                draw += amt
+            elif kind == "energy" and amt > 0:
+                energy += amt
+            elif kind == "apply_power" and amt > 0:
+                p, t = e.get("power"), e.get("target")
+                if t == "self" and p in SELF_POWERS:
+                    self_powers[p] = self_powers.get(p, 0.0) + amt
+                elif t in {"enemy", "all_enemies"} and p in {"Vulnerable", "Weak", "Poison", "Doom"}:
+                    enemy_powers[p] = enemy_powers.get(p, 0.0) + amt
+            elif kind == "channel_orb" and amt > 0 and e.get("orb"):
+                orbs[e["orb"]] = orbs.get(e["orb"], 0.0) + amt
+            elif kind == "orb_slots" and amt > 0:
+                orb_slots += amt
+            elif kind == "summon" and amt > 0:
+                summon += amt
+            elif kind == "forge" and amt > 0:
+                forge += amt
+            elif kind == "gain_stars" and amt > 0:
+                stars += amt
+        # Summarize persistent combat powers so Power-only pools (Creative AI, White Noise)
+        # carry their real per-turn value instead of collapsing to empty cards.
+        for use in prof.powers:
+            if use.duration != "combat":
+                continue
+            for m in use.mechanics:
+                if m.get("modifier") == "hand_draw" and float(m.get("add") or 0.0) > 0:
+                    power_turn_draw += float(m["add"])
+                elif m.get("modifier") == "max_energy" and float(m.get("add") or 0.0) > 0:
+                    power_turn_energy += float(m["add"])
+                elif m.get("when") in {"turn_start", "turn_end"} and not m.get("condition") and not m.get("turns"):
+                    eff = m.get("effect") or {}
+                    e_amt = float(eff.get("amount") or 0.0)
+                    if e_amt <= 0:
+                        continue
+                    e_kind = eff.get("kind")
+                    if e_kind == "damage":
+                        power_turn_dmg += e_amt
+                    elif e_kind == "block":
+                        power_turn_block += e_amt
+                    elif e_kind == "draw":
+                        power_turn_draw += e_amt
+                    elif e_kind == "energy":
+                        power_turn_energy += e_amt
+                    elif e_kind == "apply_power" and eff.get("target") == "self" and eff.get("power") == "Strength":
+                        power_turn_str += e_amt
+                    elif e_kind == "apply_power" and eff.get("target") == "self" and eff.get("power") == "Focus":
+                        power_turn_focus += e_amt
+                    elif e_kind == "apply_power" and eff.get("power") == "Poison":
+                        power_turn_poison += e_amt
+
+    effects: list[dict] = []
+    if dmg > 0:
+        effects.append({"kind": "damage", "amount": round(dmg / n * discount, 4), "hits": 1.0, "target": "single"})
+    if unpowered_dmg > 0:
+        effects.append({"kind": "damage", "amount": round(unpowered_dmg / n * discount, 4), "hits": 1.0, "target": "single", "unpowered": True})
+    if block > 0:
+        effects.append({"kind": "block", "amount": round(block / n * discount, 4)})
+    if draw > 0:
+        effects.append({"kind": "draw", "amount": round(draw / n * discount, 4)})
+    if energy > 0:
+        effects.append({"kind": "energy", "amount": round(energy / n * discount, 4)})
+    for p, val in sorted(self_powers.items()):
+        if val > 0:
+            effects.append({"kind": "apply_power", "power": p, "target": "self", "amount": round(val / n * discount, 4)})
+    for p, val in sorted(enemy_powers.items()):
+        if val > 0:
+            effects.append({"kind": "apply_power", "power": p, "target": "enemy", "amount": round(val / n * discount, 4)})
+    for orb_name, val in sorted(orbs.items()):
+        if val > 0:
+            effects.append({"kind": "channel_orb", "orb": orb_name, "amount": round(val / n * discount, 4)})
+    if orb_slots > 0:
+        effects.append({"kind": "orb_slots", "amount": round(orb_slots / n * discount, 4)})
+    if summon > 0:
+        effects.append({"kind": "summon", "amount": round(summon / n * discount, 4)})
+    if forge > 0:
+        effects.append({"kind": "forge", "amount": round(forge / n * discount, 4)})
+    if stars > 0:
+        effects.append({"kind": "gain_stars", "amount": round(stars / n * discount, 4)})
+
+    power_mechanics: list[dict] = []
+    if power_turn_dmg > 0:
+        power_mechanics.append({"when": "turn_end", "effect": {"kind": "damage", "amount": round(power_turn_dmg / n * discount, 4), "hits": 1.0, "target": "single", "unpowered": True}})
+    if power_turn_block > 0:
+        power_mechanics.append({"when": "turn_end", "effect": {"kind": "block", "amount": round(power_turn_block / n * discount, 4)}})
+    if power_turn_draw > 0:
+        power_mechanics.append({"modifier": "hand_draw", "add": round(power_turn_draw / n * discount, 4)})
+    if power_turn_energy > 0:
+        power_mechanics.append({"modifier": "max_energy", "add": round(power_turn_energy / n * discount, 4)})
+    if power_turn_str > 0:
+        power_mechanics.append({"when": "turn_start", "effect": {"kind": "apply_power", "power": "Strength", "target": "self", "amount": round(power_turn_str / n * discount, 4)}})
+    if power_turn_focus > 0:
+        power_mechanics.append({"when": "turn_start", "effect": {"kind": "apply_power", "power": "Focus", "target": "self", "amount": round(power_turn_focus / n * discount, 4)}})
+    if power_turn_poison > 0:
+        power_mechanics.append({"when": "turn_start", "effect": {"kind": "apply_power", "power": "Poison", "target": "all_enemies", "amount": round(power_turn_poison / n * discount, 4)}})
+
+    powers = (
+        (PowerUse(f"__POOL_POWER_{color.upper()}_{(card_type or 'ANY').upper()}__", "combat", 1.0, tuple(power_mechanics)),)
+        if power_mechanics else ()
+    )
+    resolved_type = card_type or "Skill"
+    synthetic = CardProfile(
+        card_id=f"__POOL_MEAN_{color.upper()}_{resolved_type.upper()}_{(rarity or 'ANY').upper()}__",
+        cost=round(avg_cost, 4),
+        x_cost=False,
+        card_type=resolved_type,
+        tags=frozenset(),
+        upgraded=gen_upgraded,
+        exhausts_self=False,
+        effects=tuple(effects),
+        powers=powers,
+        ethereal=(add_keyword == "Ethereal"),
+    )
+    cache[key] = synthetic
+    return synthetic
+
+
+def _mechanic_cards(
+    repository: RelationalRepository,
+    mechanic: Mapping,
+    *,
+    owner_color: Optional[str] = None,
+    _depth: int = 0,
+) -> tuple[dict, tuple]:
+    """Resolve a mechanic's ``add_card`` of a named card or class pool to a
+    ``generate`` effect carrying the resolved card profile."""
 
     effect = mechanic.get("effect") if isinstance(mechanic, Mapping) else None
     if not isinstance(effect, Mapping) or effect.get("kind") != "add_card":
         return dict(mechanic), ()
-    name = effect.get("card")
-    extra = {k for k in effect if not k.endswith("_text")} - {
-        "kind", "card", "count", "count_per_stack", "amount_per_stack", "destination", "free", "position",
-    }
-    if not name or extra or str(name).lower().startswith("copy") or effect.get("destination") not in ADD_CARD_DESTINATIONS:
+    if effect.get("destination") not in ADD_CARD_DESTINATIONS:
         return dict(mechanic), ()
-    card_id = class_to_entity_id(str(name)) if not str(name).isupper() else str(name)
-    profile, gaps = card_profile(repository, card_id, 0, _depth=1)
-    if profile is None:
-        return dict(mechanic), (f"generated_card_fact_missing:{card_id}",)
-    if effect.get("free") in (True, "this_turn") and profile.cost is not None:
-        profile = replace(profile, cost=0.0)
-    generated = {"kind": "generate", "profile": profile, "destination": effect["destination"]}
-    for key in ("count", "count_per_stack", "amount_per_stack"):
-        if key in effect:
-            generated["amount_per_stack" if key != "count" else "amount"] = effect[key]
-    return {**mechanic, "effect": generated}, tuple(f"generated:{card_id}:{g}" for g in gaps)
+    name = effect.get("card")
+    if name:
+        extra = {k for k in effect if not k.endswith("_text")} - {
+            "kind", "card", "count", "count_per_stack", "amount_per_stack", "destination", "free", "position",
+        }
+        if extra or str(name).lower().startswith("copy"):
+            return dict(mechanic), ()
+        card_id = class_to_entity_id(str(name)) if not str(name).isupper() else str(name)
+        profile, gaps = card_profile(repository, card_id, 0, _depth=1)
+        if profile is None:
+            return dict(mechanic), (f"generated_card_fact_missing:{card_id}",)
+        if effect.get("free") in (True, "this_turn") and profile.cost is not None:
+            profile = replace(profile, cost=0.0)
+        generated = {"kind": "generate", "profile": profile, "destination": effect["destination"]}
+        for key in ("count", "count_per_stack", "amount_per_stack"):
+            if key in effect:
+                generated["amount_per_stack" if key != "count" else "amount"] = effect[key]
+        return {**mechanic, "effect": generated}, tuple(f"generated:{card_id}:{g}" for g in gaps)
+    if "pool" in effect:
+        if _depth > 0:
+            return dict(mechanic), ()
+        extra = {k for k in effect if not k.endswith("_text")} - {
+            "kind", "pool", "filter", "choice", "choose_from", "distinct", "add_keyword",
+            "count", "count_per_stack", "amount_per_stack", "destination", "free", "position", "upgraded",
+        }
+        if extra:
+            return dict(mechanic), ()
+        spec = _parse_pool_spec(effect, owner_color, bool(effect.get("upgraded")))
+        if spec is None:
+            return dict(mechanic), ()
+        color, card_type, rarity, free_mode, gen_upgraded, choose_from, exclude_card = spec
+        profile = _pool_mean_profile(
+            repository, color, card_type, rarity, free_mode, gen_upgraded, choose_from,
+            exclude_card=exclude_card, add_keyword=effect.get("add_keyword"),
+        )
+        if profile is None:
+            return dict(mechanic), ()
+        generated = {"kind": "generate", "profile": profile, "destination": effect["destination"]}
+        for key in ("count", "count_per_stack", "amount_per_stack"):
+            if key in effect:
+                generated["amount_per_stack" if key != "count" else "amount"] = effect[key]
+        return {**mechanic, "effect": generated}, ()
+    return dict(mechanic), ()
 
 
 def _resolve_stacks(mechanic: Mapping, stacks: float) -> dict:
@@ -234,6 +558,9 @@ def power_use(
     repository: RelationalRepository,
     power: str,
     stacks: float,
+    *,
+    owner_color: Optional[str] = None,
+    _depth: int = 0,
 ) -> tuple[Optional[PowerUse], tuple[str, ...]]:
     """Resolve a self-applied non-generic power through its reviewed fact."""
 
@@ -255,9 +582,13 @@ def power_use(
         duration = "combat"  # held until its uses are spent
     elif duration not in POWER_DURATIONS:
         return None, (f"power_duration_unsupported:{power_id}:{duration}",)
+    if owner_color is None:
+        card_row = repository.find_card(power_id)
+        if card_row and card_row.get("color"):
+            owner_color = str(card_row["color"]).lower()
     mechanics, gaps, per_stack = [], [], []
     for raw in fact.get("mechanics") or ():
-        raw, generated_gaps = _mechanic_cards(repository, raw)
+        raw, generated_gaps = _mechanic_cards(repository, raw, owner_color=owner_color, _depth=_depth)
         gaps.extend(generated_gaps)
         source = _next_turn_once(raw) if next_turn else raw
         mechanic = _resolve_stacks(source, stacks)
@@ -401,10 +732,48 @@ def _returns_after_play(effect: Mapping) -> Optional[str]:
     return None
 
 
+def _normalize_tutor_filter(flt: object) -> Optional[dict]:
+    if not isinstance(flt, Mapping) or not flt:
+        return None
+    if set(flt) - {"card_type", "tag", "cost", "x_cost", "card"}:
+        return None
+    normalized: dict = {}
+    if "card_type" in flt:
+        ct = flt["card_type"]
+        if isinstance(ct, str):
+            normalized["card_type"] = ct
+        elif isinstance(ct, list) and ct and all(isinstance(x, str) for x in ct):
+            normalized["card_type"] = list(ct)
+        else:
+            return None
+    if "tag" in flt:
+        if not isinstance(flt["tag"], str):
+            return None
+        normalized["tag"] = flt["tag"]
+    if "card" in flt:
+        if not isinstance(flt["card"], str):
+            return None
+        c = flt["card"]
+        normalized["card"] = c if c.isupper() else class_to_entity_id(c)
+    if "cost" in flt:
+        if isinstance(flt["cost"], bool) or not isinstance(flt["cost"], (int, float)):
+            return None
+        normalized["cost"] = float(flt["cost"])
+    if "x_cost" in flt:
+        if not isinstance(flt["x_cost"], bool):
+            return None
+        normalized["x_cost"] = bool(flt["x_cost"])
+    return normalized
+
+
 def _move_as_draw(effect: Mapping) -> tuple[Optional[dict], tuple[str, ...]]:
-    """A power's move of cards from the draw or discard pile into the hand,
-    as a draw of that many cards (Aggression: a random Attack from the
-    discard pile each turn). Riders the engine does not value are gaps."""
+    """A power's move of cards from the draw or discard pile into the hand.
+
+    Unfiltered moves convert to a draw; filtered moves (e.g. Aggression: a
+    random Attack from the discard pile) convert to a filtered ``tutor``
+    resolved against the actual matching deck share in the target pile.
+    Riders the engine does not value are disclosed as gaps.
+    """
 
     destination = effect.get("destination") or effect.get("to")
     origin = effect.get("from") or effect.get("source")
@@ -418,11 +787,18 @@ def _move_as_draw(effect: Mapping) -> tuple[Optional[dict], tuple[str, ...]]:
     known = {"kind", "from", "source", "to", "destination", "amount", "count", "choice", "filter", "upgrade_moved"}
     if set(k for k in effect if not k.endswith("_text")) - known:
         return None, ()
-    if effect.get("filter"):
-        # Only some cards can be moved (Aggression: an Attack from the discard
-        # pile, empty on turn 1): not a plain draw.
-        return None, ()
     gaps = ("move_rider:upgrade_moved",) if effect.get("upgrade_moved") else ()
+    if effect.get("filter"):
+        flt = _normalize_tutor_filter(effect.get("filter"))
+        if flt is None:
+            return None, ()
+        return {
+            "kind": "tutor",
+            "scope": origin,
+            "choice": effect.get("choice") or "random",
+            "count": float(amount),
+            "filter": flt,
+        }, gaps
     return {"kind": "draw", "amount": float(amount)}, gaps
 
 
@@ -474,28 +850,42 @@ def _move_to_draw_top(effect: Mapping, upgraded: bool) -> Optional[dict]:
 
 
 def _filtered_draw_to_hand(effect: Mapping, upgraded: bool) -> Optional[dict]:
-    """A chosen move of fixed count matching one card_type or tag from the draw
-    pile into the hand (Locked In, Secret Technique, Secret Weapon)."""
+    """Filtered moves from draw, discard, or any non-hand pile into hand
+    (Locked In, Secret Technique, Secret Weapon, All For One, Summon Forth)."""
 
-    if set(k for k in effect if not k.endswith("_text")) - (MOVE_TO_HAND_KEYS | {"filter"}):
-        return None
-    if effect_text_only(effect) or "count_text" in effect:
+    if set(k for k in effect if not k.endswith("_text")) - (MOVE_TO_HAND_KEYS | {"filter", "card"}):
         return None
     destination = effect.get("destination") or effect.get("to")
     origin = effect.get("from") or effect.get("source")
-    flt = effect.get("filter")
+    choice = effect.get("choice")
     count = effect.get("count")
-    if destination != "hand" or origin != "draw" or effect.get("choice") != "choose":
+    if destination != "hand":
+        return None
+    # Named card fetch from any non-hand pile into hand (e.g. Summon Forth).
+    named_card = effect.get("card")
+    if (
+        origin == "any_non_hand"
+        and isinstance(named_card, str)
+        and named_card != "self"
+        and choice == "all"
+        and count in {None, "all"}
+        and not effect.get("filter")
+    ):
+        card_id = named_card if named_card.isupper() else class_to_entity_id(named_card)
+        return {"kind": "tutor", "scope": "any_non_hand", "choice": "all", "count": "all", "filter": {"card": card_id}}
+    if origin not in {"draw", "discard"} or named_card is not None:
+        return None
+    flt = _normalize_tutor_filter(effect.get("filter"))
+    if flt is None:
+        return None
+    if choice == "all" and count in {None, "all"}:
+        return {"kind": "tutor", "scope": origin, "choice": "all", "count": "all", "filter": flt}
+    if choice not in {"choose", "random"} or effect_text_only(effect) or "count_text" in effect:
         return None
     if isinstance(count, bool) or not isinstance(count, (int, float)) or count <= 0:
         return None
-    if not isinstance(flt, Mapping) or len(flt) != 1:
-        return None
-    key, value = next(iter(flt.items()))
-    if key not in {"card_type", "tag"} or not isinstance(value, str):
-        return None
     amount = float(count) + (float(effect.get("count_upgrade") or 0.0) if upgraded else 0.0)
-    return {"kind": "tutor", "scope": "draw", "count": amount, "filter": {key: value}}
+    return {"kind": "tutor", "scope": origin, "choice": choice, "count": amount, "filter": flt}
 
 
 def _generated(
@@ -504,37 +894,53 @@ def _generated(
     upgraded: bool,
     card_id: str,
     depth: int,
+    *,
+    owner_color: Optional[str] = None,
 ) -> tuple[Optional[Generated], tuple[str, ...]]:
-    """Resolve one ``add_card`` effect to the card it creates."""
+    """Resolve one ``add_card`` effect to a named card or conservative pool mean."""
 
     extra = {key for key in set(effect) - ADD_CARD_KEYS if not key.endswith("_text")}
     if extra:
         return None, (f"card_effect_unsupported:{card_id}:add_card:{sorted(extra)[0]}",)
-    target = effect.get("card")
-    count = effect.get("count")
-    if not target or not isinstance(count, (int, float)) or isinstance(count, bool):
-        return None, (f"card_effect_unsupported:{card_id}:add_card:unnamed_or_dynamic",)
     if effect.get("destination") not in ADD_CARD_DESTINATIONS:
         return None, (f"card_effect_unsupported:{card_id}:add_card:destination",)
+    count = effect.get("count")
+    if not isinstance(count, (int, float)) or isinstance(count, bool):
+        return None, (f"card_effect_unsupported:{card_id}:add_card:unnamed_or_dynamic",)
     if depth > 0:
         # A generated card that generates again (e.g. Anger's copies) is
         # followed one level only.
         return None, (f"card_effect_unsupported:{card_id}:add_card:generated_chain_truncated",)
-    follows_upgrade = any(effect.get(k) for k in (
-        "upgraded_if_self_upgraded", "upgraded_if_this_upgraded", "copy_of_self",
-    ))
-    upgrade = 1 if effect.get("upgraded_generated") or (follows_upgrade and upgraded) else 0
-    profile, gaps = card_profile(repository, str(target).upper(), upgrade, _depth=depth + 1)
-    if profile is None:
-        return None, (f"generated_card_fact_missing:{card_id}:{target}", *gaps)
-    if effect.get("free") in (True, "this_turn"):
-        profile = replace(profile, cost=0.0) if profile.cost is not None else profile
+    target = effect.get("card")
     amount = float(count) + (
         float(effect.get("count_upgrade") or 0.0) + float(effect.get("upgrade") or 0.0) if upgraded else 0.0
     )
-    return Generated(profile, amount, str(effect["destination"])), tuple(
-        f"generated:{card_id}:{gap}" for gap in gaps
-    )
+    if target:
+        follows_upgrade = any(effect.get(k) for k in (
+            "upgraded_if_self_upgraded", "upgraded_if_this_upgraded", "copy_of_self",
+        ))
+        upgrade = 1 if effect.get("upgraded_generated") or (follows_upgrade and upgraded) else 0
+        profile, gaps = card_profile(repository, str(target).upper(), upgrade, _depth=depth + 1)
+        if profile is None:
+            return None, (f"generated_card_fact_missing:{card_id}:{target}", *gaps)
+        if effect.get("free") in (True, "this_turn"):
+            profile = replace(profile, cost=0.0) if profile.cost is not None else profile
+        return Generated(profile, amount, str(effect["destination"])), tuple(
+            f"generated:{card_id}:{gap}" for gap in gaps
+        )
+    if "pool" in effect:
+        spec = _parse_pool_spec(effect, owner_color, upgraded)
+        if spec is None:
+            return None, (f"card_effect_unsupported:{card_id}:add_card:pool",)
+        color, card_type, rarity, free_mode, gen_upgraded, choose_from, exclude_card = spec
+        profile = _pool_mean_profile(
+            repository, color, card_type, rarity, free_mode, gen_upgraded, choose_from,
+            exclude_card=exclude_card, add_keyword=effect.get("add_keyword"),
+        )
+        if profile is None:
+            return None, (f"card_effect_unsupported:{card_id}:add_card:pool",)
+        return Generated(profile, amount, str(effect["destination"])), ()
+    return None, (f"card_effect_unsupported:{card_id}:add_card:unnamed_or_dynamic",)
 
 
 def _transformed(
@@ -666,23 +1072,34 @@ def _hand_replacement(effects: list) -> bool:
     )
 
 
-def _unplayable_penalty(mechanic: Mapping, upgraded: bool) -> Optional[tuple[float, float]]:
-    """Fixed HP and energy losses for one exposure to the card."""
+def _unplayable_penalty(mechanic: Mapping, upgraded: bool) -> Optional[tuple[float, float, float, float]]:
+    """Fixed HP, energy, Weak and Frail losses for one exposure to the card."""
 
-    if set(mechanic) - {"when", "effect", "condition", "filter", "limit"} or mechanic.get("limit") is not None:
+    if set(mechanic) - {"when", "effect", "condition", "filter", "limit", "note"} or mechanic.get("limit") is not None:
         return None
     effect = mechanic.get("effect") or {}
+    if (mechanic.get("when") == "turn_end" and not mechanic.get("filter")
+            and mechanic.get("condition") == {"this_card_in_pile": "Hand"}
+            and effect.get("kind") == "apply_power"
+            and effect.get("target") == "self"
+            and effect.get("power") in {"Weak", "Frail"}
+            and not (set(effect) - {"kind", "power", "target", "amount", "upgrade"})):
+        amount = _amount(effect, upgraded)
+        if amount > 0:
+            if effect["power"] == "Weak":
+                return 0.0, 0.0, amount, 0.0
+            return 0.0, 0.0, 0.0, amount
     if set(effect) - {"kind", "amount", "upgrade", "unblockable"} or effect_unsupported(effect):
         return None
     amount = _amount(effect, upgraded)
     if (mechanic.get("when") == "turn_end" and not mechanic.get("filter")
             and mechanic.get("condition") == {"this_card_in_pile": "Hand"}
             and effect.get("kind") == "hp_loss" and amount > 0):
-        return amount, 0.0
+        return amount, 0.0, 0.0, 0.0
     if (mechanic.get("when") == "card_drawn" and not mechanic.get("condition")
             and mechanic.get("filter") == {"self": True}
             and effect.get("kind") == "energy" and amount < 0):
-        return 0.0, -amount
+        return 0.0, -amount, 0.0, 0.0
     return None
 
 
@@ -705,6 +1122,9 @@ def card_profile(
     if upgrades > 1:
         return None, (f"card_upgrade_count_unmodeled:{card_id}",)
     upgraded = upgrades == 1
+    card_row = repository.find_card(card_id)
+    owner_color = str(card_row.get("color") or "").lower() if card_row else None
+    rarity = str(card_row.get("rarity_key") or "").lower() if card_row else ""
     effects, powers, generates, gaps = [], [], [], []
     returns: Optional[str] = None
     growth: Optional[Mapping] = None    # an exhaust whose card's damage this card keeps
@@ -752,8 +1172,12 @@ def card_profile(
                 effects.append(moved)
                 continue
         if isinstance(effect, Mapping) and effect.get("kind") in {"add_card", "transform_cards"}:
-            resolve = _generated if effect["kind"] == "add_card" else _transformed
-            generated, generated_gaps = resolve(repository, effect, upgraded, card_id, _depth)
+            if effect["kind"] == "add_card":
+                generated, generated_gaps = _generated(
+                    repository, effect, upgraded, card_id, _depth, owner_color=owner_color,
+                )
+            else:
+                generated, generated_gaps = _transformed(repository, effect, upgraded, card_id, _depth)
             gaps.extend(generated_gaps)
             if generated is not None:
                 generates.append(generated)
@@ -770,7 +1194,10 @@ def card_profile(
             if extra:
                 gaps.append(f"card_effect_unsupported:{card_id}:power_effect_key:{extra[0]}")
                 continue
-            use, use_gaps = power_use(repository, str(power), _amount(effect, upgraded))
+            use, use_gaps = power_use(
+                repository, str(power), _amount(effect, upgraded),
+                owner_color=owner_color, _depth=_depth,
+            )
             gaps.extend(use_gaps)
             if use is not None:
                 powers.append(use)
@@ -860,7 +1287,7 @@ def card_profile(
         keywords |= set(changes.get("add") or ())
     for keyword in sorted(keywords - MODELED_KEYWORDS):
         gaps.append(f"card_keyword_unmodeled:{card_id}:{keyword}")
-    hp_loss = energy_loss = 0.0
+    hp_loss = energy_loss = held_weak = held_frail = 0.0
     for mechanic in fact.get("mechanics") or ():
         if mechanic.get("when") in RUN_ONLY_WHEN:
             continue
@@ -870,6 +1297,8 @@ def card_profile(
         else:
             hp_loss += penalty[0]
             energy_loss += penalty[1]
+            held_weak += penalty[2]
+            held_frail += penalty[3]
     upgraded_profile = None
     if not upgraded and _depth == 0 and str(fact.get("card_type") or "") not in NOT_UPGRADABLE_TYPES:
         # Used when an in-fight upgrade picks this card. What only the
@@ -898,6 +1327,9 @@ def card_profile(
         star_x=star_x,
         held_hp_loss=hp_loss,
         draw_energy_loss=energy_loss,
+        held_weak=held_weak,
+        held_frail=held_frail,
+        rarity=rarity,
     ), tuple(dict.fromkeys(gaps))  # a card may repeat one unsupported effect
 
 

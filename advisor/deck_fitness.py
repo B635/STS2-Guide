@@ -933,10 +933,12 @@ class DeckFitnessPolicy:
             gaps.append(f"card_instance_modifier_unmodeled:{normalized_id}")
         enchantment = modifiers.get("enchantment")
         if enchantment and profile is not None:
+            raw_amount = modifiers.get("enchantment_amount")
+            amount = 1.0 if raw_amount is None else float(raw_amount)
             profile, enchant_gaps = enchant(
                 profile,
                 self.repository.find_assembly_fact("enchantments", str(enchantment).upper()),
-                float(modifiers.get("enchantment_amount") or 1.0),
+                amount,
             )
             gaps.extend(enchant_gaps)
         return profile, tuple(dict.fromkeys(gaps))

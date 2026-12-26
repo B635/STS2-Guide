@@ -32,6 +32,7 @@ from advisor.mechanics.helpers import (
     _has_zero_x_effect,
     _held_share,
     _needs_resolution,
+    _normal_loss,
     _only_kill_repeats,
     _poison_dealt,
     _poisson_at_least,
@@ -183,7 +184,10 @@ class _Engine(_Estimates, _Settlement):
         self.entries = [(key, card, float(count)) for key, (card, count) in grouped.items()]
         self.copies = [(card, count) for _, card, count in self.entries]
         self.draw_rates = [(key, card.once_per_fight) for key, card, _ in self.entries]
-        self.penalties = [(key, c, n) for key, c, n in self.entries if c.held_hp_loss or c.draw_energy_loss]
+        self.penalties = [
+            (key, c, n) for key, c, n in self.entries
+            if c.held_hp_loss or c.draw_energy_loss or c.held_weak or c.held_frail
+        ]
         self.placed_in_hand = {
             id(g.profile) for _, g in self.sources if g.destination == "hand"
         } | {key for key, (_, dest) in self.mechanic_made.items() if dest == "hand"}
@@ -194,7 +198,10 @@ class _Engine(_Estimates, _Settlement):
         self.needs_estimates = (
             any(card.needs_estimates for card, _ in self.copies)
             or any(generated.targets is not None for _, generated in self.sources)
-            or any((mechanic.get("effect") or {}).get("kind") == "upgrade_cards" for mechanic in mechanic_sources)
+            or any(
+                (mechanic.get("effect") or {}).get("kind") in {"upgrade_cards", "tutor", "add_keyword"}
+                for mechanic in mechanic_sources
+            )
         )
         self.arrow_cards = [(key, count) for key, card, count in self.entries if card.shoots_arrow]
         self.star_cards = [(key, card, count, card.star_cost) for key, card, count in self.entries if card.star_cost]
@@ -627,16 +634,40 @@ class _Engine(_Estimates, _Settlement):
         ) + self.situation.status_cards * elapsed
         if previous.status_exhausts > 0:
             piled -= self._status_removed(previous, previous_plays, elapsed)
-        size = self.size + piled
-        drawn = max(1.0, min(size, hand + (0.0 if self.no_draw else extra_draw)))
+        # Played once_per_fight cards (Powers/Exhaust) leave the deck after
+        # their first play; non-Status exhaust_other effects thin basic/Curse
+        # cards across subsequent cycles. Average draw rate across cycle 1
+        # (full deck) and later cycles (thinned deck) so turn-1 dilution stays
+        # strictly responsive to added cards.
+        base_size = self.size + piled
+        drawn = max(1.0, min(base_size, hand + (0.0 if self.no_draw else extra_draw)))
         self.blank_draws = 0.0
         if self.opening_blanks:
             # Unplayable Ethereal cards shuffled in at the start cost one
             # draw each, at most once per fight. Long decks may not cycle.
             blanks = sum(previous.generated.get(k, 0.0) for k in self.opening_blanks) * turns
-            blank_exposure = min(1.0, turns * drawn / (size + blanks))
+            blank_exposure = min(1.0, turns * drawn / (base_size + blanks))
             self.blank_draws = blanks * blank_exposure / turns
-        per_turn = min(1.0, (drawn - self.blank_draws) / size)
+        first_cycle = min(turns, (base_size / max(drawn, 1.0) + 1.0) / 2.0)
+        once_thinned = sum(
+            min(1.0, previous_plays.get(id(c), 0.0) * turns)
+            for c in self.known if c.once_per_fight
+        )
+        thinable = float(sum(
+            1 for c in self.known if c.card_type in {"Curse", "Status"} or c.rarity == "basic"
+        ))
+        other_thinned = (
+            min(thinable, previous.non_status_exhausts * elapsed)
+            if previous.non_status_exhausts > 0.0 and thinable > 0.0 else 0.0
+        )
+        later_size = max(1.0, base_size - once_thinned - other_thinned)
+        c1_share = min(1.0, first_cycle / turns)
+        eff_draw = max(0.0, drawn - self.blank_draws)
+        per_turn = (
+            c1_share * min(1.0, eff_draw / base_size)
+            + (1.0 - c1_share) * min(1.0, eff_draw / later_size)
+        )
+        size = base_size
         self.per_turn = per_turn
         self.pass_size, self.pass_drawn = size, drawn
         once_rate = min(per_turn, 1.0 / turns)
@@ -659,8 +690,12 @@ class _Engine(_Estimates, _Settlement):
         for card in self.virtual:
             rates[id(card)] = 0.0
         if self.blade is not None and previous.forge_events > 0:
-            # Chance a forge has happened by a random turn of the fight.
-            rates[id(self.blade)] = 1.0 - math.exp(-previous.forge_events * max(1.0, elapsed))
+            # First forge creates Sovereign Blade in hand; after play it cycles
+            # through the discard/draw piles at the deck's normal draw rate.
+            created = 1.0 - math.exp(-previous.forge_events * turns)
+            first_forge = min(turns, 1.0 / max(previous.forge_events, 1e-6))
+            after_forge = max(0.0, (turns - first_forge) / turns)
+            rates[id(self.blade)] = min(1.0, created * (1.0 / turns + per_turn * after_forge))
         upgraded_share = self._upgraded_share(previous, drawn, size)
         if upgraded_share > 0:
             # The upgraded copy plays that share of each upgradable card's
@@ -712,6 +747,10 @@ class _Engine(_Estimates, _Settlement):
         for key, card, count in self.penalties:
             exposure = count * rates[key]
             totals.hp_loss += exposure * card.held_hp_loss
+            if card.held_weak and exposure:
+                totals.self_weak += exposure * card.held_weak
+            if card.held_frail and exposure:
+                totals.self_frail += exposure * card.held_frail
             if card.draw_energy_loss and exposure and key not in self.placed_in_hand:
                 extra_energy -= exposure * card.draw_energy_loss
                 max_turn_loss += max(count, math.ceil(exposure)) * card.draw_energy_loss
@@ -865,25 +904,35 @@ class _Engine(_Estimates, _Settlement):
             demand *= 1.0 - discount
             for key in paid_energy:
                 paid_energy[key] *= 1.0 - discount
+        if previous.sly_granted > 0.0 and previous_discards > 0.0:
+            # Granted Sly (e.g. Master Planner) lets discarded skills play for
+            # free when the deck actually generates discards.
+            skill_costs = [
+                paid_energy[id(c)] for c in self.known
+                if c.card_type == "Skill" and c.cost is not None and not c.x_cost and id(c) in paid_energy
+            ]
+            avg_skill_cost = sum(skill_costs) / len(skill_costs) if skill_costs else 1.0
+            supply += min(previous.sly_granted, previous_discards) * avg_skill_cost * 0.75
         # A dead draw displaces an average opportunity to spend energy.
         # Do not reward it by reallocating its entire budget to other cards.
         if self.blank_draws:
             demand *= drawn / (drawn - self.blank_draws)
         energy_demand = demand + brick_demand
-        playable = min(1.0, supply / demand) if demand > 0 else 1.0
-        # A retained card waits in hand until it can be paid for, so it is
-        # paid first; the other cards share what is left.
-        if star_factor or sly_free:
-            kept_demand = sum(
-                count * max(0.0, rates[key] * star_factor.get(key, 1.0) - sly_free.get(key, 0.0)) * paid_energy[key]
-                for key, count in self.retained_costs
-            )
+        # Smooth hand-cost variance around supply ~= demand using a constant
+        # coefficient of variation when cards are sampled from a larger deck
+        # (size > drawn). Depends only on r = supply / demand, preserving strict
+        # stochastic dominance when any card becomes cheaper (e.g. 1->0 upgrade)
+        # and invariance to adding unplayable bricks on energy-saturated decks.
+        cv = 0.055 if self.pass_size > drawn + 1e-9 else 0.0
+        if demand > 0.0 and cv > 0.0:
+            ratio = supply / demand
+            playable = max(0.0, min(1.0, 1.0 - cv * _normal_loss((ratio - 1.0) / cv)))
         else:
-            kept_demand = sum(count * rates[key] * paid_energy[key] for key, count in self.retained_costs)
-        kept_share = min(1.0, supply / kept_demand) if kept_demand > 0 else 1.0
-        if kept_demand > 0 and demand > supply:
-            rest = demand - kept_demand
-            playable = max(0.0, supply - kept_demand * kept_share) / rest if rest > 0 else 1.0
+            playable = min(1.0, supply / demand) if demand > 0 else 1.0
+        # Retained cards wait for flexible turns rather than confiscating
+        # energy from defense/other plays; conserve total energy by sharing
+        # the common playable rate (Retain keeps its selection/block-carry value).
+        kept_share = playable
         # X cards spend what the other plays leave, shared between them.
         x_value = max(0.0, supply - demand) / max(1.0, x_rate) if x_rate else 0.0
         self.x_value = x_value
@@ -1020,30 +1069,53 @@ class _Engine(_Estimates, _Settlement):
         # Carrying an unused card improves selection, but creates neither a
         # draw trigger nor block without block cards and incoming damage.
         kept = 0.0
-        if self.retained:
+        retained_total = self.retained + totals.retained_granted
+        if retained_total > 0.0:
             played = sum(n * plays[id(c)] for c, n in self.copies)
-            kept = min(self.retained, max(0.0, drawn - played))
+            kept = min(retained_total, max(0.0, drawn - played))
         kept_block += 0.04 * kept * min(incoming, powered_block)
+        eff_weak = min(1.0, situation.player_weak + totals.self_weak)
+        eff_frail = min(1.0, situation.player_frail + totals.self_frail)
+        weak_mult = 1.0 - float(params["weak_damage_reduction"]) * eff_weak
+        powered_base = (
+            totals.single + totals.all + totals.random + vigor + aim_bonus
+            + (totals.strength_flat + temp_strength) * attack_hits
+        ) * amplify * weak_mult
+        unpowered_total = totals.unpowered_single + totals.unpowered_all + totals.unpowered_random
+        poison_total = totals.poison_single + totals.poison_all
+        orb_total = totals.orb_single + totals.orb_all + totals.orb_random
+        osty_total = (totals.osty_single + totals.osty_all + totals.osty_random) * amplify
+        doom_total = totals.doom_single + totals.doom_all
+        # Conserved partition of turn-over-turn scaling damage vs immediate
+        # frontload across all 6 character archetypes (zero double-counting
+        # in fight_tempo's frontload + scaling sum).
+        strength_scale = (totals.strength_once + totals.strength_rate * growth) * attack_hits * amplify * weak_mult
+        forge_scale = min(totals.single + totals.all + totals.random, totals.forge_scaling) * amplify * weak_mult
+        dislike_scale = dislike_bonus * amplify * weak_mult
+        orb_scale = min(orb_total, totals.orb_scaling)
+        poison_scale = min(poison_total, totals.poison_scaling)
+        doom_scale = doom_total * max(0.0, (turns - 1.0) / turns) if turns > 1.0 else 0.0
+        osty_scale = osty_total * min(0.6, growth / max(1.0, turns)) if totals.summon_events > 0.0 else 0.0
+        power_scale = min(max(0.0, powered_base + unpowered_total - forge_scale), totals.power_scaling)
+        frontload = max(
+            0.0,
+            powered_base + unpowered_total + poison_total + orb_total + osty_total + doom_total
+            - forge_scale - orb_scale - poison_scale - doom_scale - osty_scale - power_scale,
+        )
+        scaling = (
+            strength_scale + forge_scale + dislike_scale + orb_scale
+            + poison_scale + doom_scale + osty_scale + power_scale
+        )
         return {
             # Orb and ValueProp.Unpowered damage ignore Strength, Vigor,
             # Vulnerable and Weak.
-            "frontload": (
-                totals.single + totals.all + totals.random + vigor + aim_bonus + dislike_bonus
-                + (totals.strength_flat + temp_strength) * attack_hits
-            ) * amplify * (1.0 - float(params["weak_damage_reduction"]) * situation.player_weak)
-            + totals.unpowered_single + totals.unpowered_all + totals.unpowered_random
-            + totals.poison_single + totals.poison_all
-            + totals.orb_single + totals.orb_all + totals.orb_random
-            # Osty attacks are powered (Vulnerable applies) but use Osty's
-            # Strength, not the player's; Doom stands in for damage.
-            + (totals.osty_single + totals.osty_all + totals.osty_random) * amplify
-            + totals.doom_single + totals.doom_all,
+            "frontload": frontload,
             "aoe": (
                 totals.all + totals.unpowered_all + totals.poison_all + totals.orb_all
                 + totals.osty_all + totals.doom_all
             ) * situation.extra_enemies,
             "defense": (
-                powered_block * (1.0 - float(params["frail_block_reduction"]) * situation.player_frail)
+                powered_block * (1.0 - float(params["frail_block_reduction"]) * eff_frail)
                 + totals.unpowered_block
                 + kept_block + totals.heal - totals.hp_loss
                 # Die For You: Osty takes the unblocked attack damage, up to
@@ -1056,11 +1128,11 @@ class _Engine(_Estimates, _Settlement):
                 )) / turns
                 # Enemy Strength lost: less attack damage, never below none.
                 + min(incoming, totals.weaken_turn + totals.weaken_rate * growth)
-                + (totals.dexterity_flat + totals.dexterity_rate * growth) * block_instances
+                + (totals.dexterity_flat + totals.dexterity_once + totals.dexterity_rate * growth) * block_instances
                 + float(params["weak_damage_reduction"]) * situation.incoming_attack
                 * min(1.0, totals.weak)
             ),
-            "scaling": totals.strength_rate * growth * attack_hits * amplify,
+            "scaling": scaling,
             # Extra cards seen per turn beyond the base hand. Deck size is
             # not counted here: it already lowers every card's per-turn rate.
             "cycle": max(0.0, drawn - self.blank_draws - float(params["hand_size"])) + 0.20 * kept,

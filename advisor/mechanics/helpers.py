@@ -165,11 +165,23 @@ def _poisson_cost_states(base_c: float, delta: float, lam: float) -> list[tuple[
     return states or [(1.0, base_c)]
 
 
+def _normal_loss(z: float) -> float:
+    """Standard normal first-order loss function L(z) = E[max(0, Z - z)]."""
+
+    if z >= 8.0:
+        return 0.0
+    if z <= -8.0:
+        return -z
+    phi = math.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
+    tail = 0.5 * math.erfc(z / math.sqrt(2.0))
+    return max(0.0, phi - z * tail)
+
+
 def _needs_resolution(effect: Mapping) -> bool:
     return (
         "scale" in effect or "hits_scale" in effect or "count_scale" in effect
         or "times_scale" in effect or "multiply_if" in effect or "filter" in effect
-        or effect.get("kind") in {"upgrade_cards", "top_deck", "tutor"}
+        or effect.get("kind") in {"upgrade_cards", "top_deck", "tutor", "add_keyword"}
         or bool(effect.get("condition"))
     )
 

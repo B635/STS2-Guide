@@ -155,7 +155,7 @@ class _Run:
             return RelicOptionValue(relic_id, None, None, {}, (), (f"relic_fact_missing:{relic_id}",))
         gaps: List[str] = list(profile_gaps)
         groups = (fact.get("triage") or {}).get("hook_groups") or {}
-        if (groups.get("run") or groups.get("reward")) and "TASK-027" not in str(fact.get("reviewed_by") or ""):
+        if (groups.get("run") or groups.get("reward")) and not _out_of_combat_reviewed(fact):
             # Out-of-combat hooks never reviewed for a choice: an empty
             # ``obtain`` would say "nothing", which nobody has checked.
             gaps.append(f"relic_choice:out_of_combat_unreviewed:{relic_id}")
@@ -545,7 +545,9 @@ class _Run:
             return card.upgraded_profile
         if kind == "enchant_cards":
             fact = self.repository.find_assembly_fact("enchantments", str(effect.get("enchantment") or "").upper())
-            profile, enchant_gaps = enchant(card, fact, float(effect.get("amount") or 1.0))
+            raw_amount = effect.get("amount")
+            amount = 1.0 if raw_amount is None else float(raw_amount)
+            profile, enchant_gaps = enchant(card, fact, amount)
             return None if enchant_gaps else profile
         return None
 
@@ -861,6 +863,22 @@ def _add_resource(resources: Dict[str, float], effect: Mapping, world) -> str:
     else:  # hp_loss
         resources["hp"] = resources.get("hp", 0.0) - amount
     return ""
+
+
+def _out_of_combat_reviewed(fact: Mapping) -> bool:
+    """Whether a relic fact's out-of-combat hooks (obtain / between_fights) have been audited.
+
+    Combat-only reviews from TASK-025 predated out-of-combat relic valuation and
+    never inspected ``obtain`` / ``between_fights`` hooks. Any fact that carries
+    explicit ``obtain`` / ``between_fights`` audit fields, or comes from an
+    out-of-combat-aware review (TASK-027, TASK-029, fact-pipeline, incremental IL
+    reviews), is considered reviewed.
+    """
+
+    if "obtain" in fact or "between_fights" in fact:
+        return True
+    reviewed_by = str(fact.get("reviewed_by") or "").strip()
+    return bool(reviewed_by) and not reviewed_by.startswith("TASK-025")
 
 
 def _entity_id(name) -> str:

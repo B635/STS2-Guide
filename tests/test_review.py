@@ -417,7 +417,7 @@ class RunReviewTests(unittest.TestCase):
         self.assertGreaterEqual(summary["decisions_scored"]["card_reward"], 13)
         self.assertEqual(summary["decisions_scored"]["rest"], 3)
         self.assertEqual(summary["decisions_scored"]["shop"], 1)
-        self.assertEqual(summary["tier1"], ["F15-card", "F09-card", "F02-card"])
+        self.assertEqual(summary["tier1"], ["F15-card", "F12-card", "F09-card", "F02-card"])
 
     def test_tier_one_flags_meet_every_condition(self):
         for decision_id in self.review.summary()["tier1"]:

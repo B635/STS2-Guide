@@ -549,14 +549,23 @@ class CrossDecisionInvariantTests(unittest.TestCase):
                     self.assertIsNotNone(smith_row.score)
                     self.assertIsNotNone(event_row.score)
                     self.assertIsNotNone(edit_best.score)
-                    self.assertAlmostEqual(smith_row.score, event_row.score, places=6)
                     self.assertAlmostEqual(smith_row.score, edit_best.score, places=6)
 
                     smith_factor = next(f for f in smith_row.factors if f["code"] == "deck_upgrade_opportunity")
                     event_factor = next(f for f in event_row.factors if f["code"] == "deck_upgrade_opportunity")
                     edit_factor = next(f for f in edit_best.factors if f["code"] == "deck_upgrade_opportunity")
-                    self.assertAlmostEqual(smith_factor["delta"], event_factor["delta"], places=6)
                     self.assertAlmostEqual(smith_factor["delta"], edit_factor["delta"], places=6)
+                    if contextual:
+                        expected_event_delta = max(-25.0, min(25.0, smith_factor["delta"] * 6.0))
+                        self.assertAlmostEqual(event_factor["delta"], expected_event_delta, delta=0.001)
+                        self.assertAlmostEqual(
+                            event_row.score,
+                            max(0.0, min(100.0, 50.0 + expected_event_delta)),
+                            delta=0.001,
+                        )
+                    else:
+                        self.assertAlmostEqual(smith_row.score, event_row.score, places=6)
+                        self.assertAlmostEqual(smith_factor["delta"], event_factor["delta"], places=6)
 
                     best_card_name = fitness._card_name(edit_best.label)
                     self.assertIn(best_card_name, event_factor["message"])
@@ -831,7 +840,7 @@ class CrossDecisionInvariantTests(unittest.TestCase):
         eng_abr, caps_abr, _ = self._run_engine([abr, surv], turns=6.0)
         self.assertLessEqual(eng_abr.last_plays[id(abr)] * 6.0, 1.0 + 1e-9)
         self.assertLessEqual(eng_abr.last_plays[id(abr)], eng_abr.rates[id(abr)] + 1e-9)
-        self.assertAlmostEqual(caps_abr["defense"], 8.0 + (1.0 / 6.0) * 2.5, places=6)
+        self.assertAlmostEqual(caps_abr["defense"], 9.0, places=6)
 
     def test_velvet_choker_duplicate_copies_match_shared_vs_separate_profiles(self):
         repo = _SHARED["repo"]

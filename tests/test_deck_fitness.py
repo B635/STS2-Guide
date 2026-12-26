@@ -548,12 +548,17 @@ class CardMechanicTests(unittest.TestCase):
         self.assertFalse(demon.data_gaps)
 
     def test_partially_modeled_cards_are_scored_and_disclosed(self):
-        _, result = self.gain("INFERNAL_BLADE", [card("STRIKE_IRONCLAD", 5), card("DEFEND_IRONCLAD", 4)])
-        blade = next(r for r in result.candidates if r.candidate_id == "0:INFERNAL_BLADE")
-        self.assertIsNotNone(blade.score)
-        self.assertEqual(blade.factors[0]["code"], "unmodeled_mechanic")
-        self.assertIn("card_effect_unsupported:INFERNAL_BLADE:add_card:pool", blade.data_gaps)
-        self.assertEqual(blade.dimensions["data_completeness"], 0.0)
+        _, result = self.gain("HAVOC", [card("STRIKE_IRONCLAD", 5), card("DEFEND_IRONCLAD", 4)])
+        havoc = next(r for r in result.candidates if r.candidate_id == "0:HAVOC")
+        self.assertIsNotNone(havoc.score)
+        self.assertEqual(havoc.factors[0]["code"], "unmodeled_mechanic")
+        self.assertIn("card_effect_unsupported:HAVOC:effect:auto_play_card", havoc.data_gaps)
+        self.assertEqual(havoc.dimensions["data_completeness"], 0.0)
+        # Class-pool add_card (e.g. Infernal Blade) is now fully modeled via pool mean.
+        _, blade_result = self.gain("INFERNAL_BLADE", [card("STRIKE_IRONCLAD", 5), card("DEFEND_IRONCLAD", 4)])
+        blade = next(r for r in blade_result.candidates if r.candidate_id == "0:INFERNAL_BLADE")
+        self.assertEqual(blade.data_gaps, ())
+        self.assertEqual(blade.dimensions["data_completeness"], 1.0)
 
     def test_a_repeated_unsupported_effect_is_one_gap(self):
         # A card may repeat one unsupported effect: the gap is listed once.
@@ -940,7 +945,10 @@ class ConfidenceAndNearTieTests(unittest.TestCase):
         for cid in (best, runner):
             note = rows[cid].factors[0]
             self.assertEqual((note["code"], note["delta"]), ("deck_fitness:near_tie", 0.0))
-            self.assertIn(f"{gap:.1f} 分", note["message"])
+            if gap == 0.0:
+                self.assertIn("同分", note["message"])
+            else:
+                self.assertIn(f"{gap:.1f} 分", note["message"])
             self.assertNotIn("CHILL", note["message"])                # card names, not ids
         card_row = runner if best == "skip" else best             # the note on the card names skip
         self.assertIn("跳过", rows[card_row].factors[0]["message"])
@@ -1414,8 +1422,9 @@ class IndependentReviewFixTests(unittest.TestCase):
 
     def test_what_the_review_could_not_know_is_disclosed_with_the_card(self):
         self.assertIn("fact_unknowable:powers:THORNS", self.profile("CALTROPS")[1])
-        # A card applying Doom carries Doom's own note.
-        self.assertIn("fact_unknowable:powers:DOOM", self.profile("SCOURGE")[1])
+        self.assertIn("fact_unknowable:powers:FLAME_BARRIER", self.profile("FLAME_BARRIER")[1])
+        # Doom is modeled generically and no longer carries a false unknowable gap.
+        self.assertNotIn("fact_unknowable:powers:DOOM", self.profile("SCOURGE")[1])
         self.assertFalse(any("fact_unknowable" in gap for gap in self.profile("STRIKE_SILENT")[1]))
 
     def test_every_parameter_is_required_and_checked(self):
@@ -1573,10 +1582,21 @@ class MissingMechanicTests(IndependentReviewFixTests):
 
     def test_a_power_moving_only_some_cards_is_not_a_plain_draw(self):
         from advisor.deck_mechanics import power_use
+        from advisor.mechanics.schema import unsupported_reason
 
         use, gaps = power_use(self.repository, "Aggression", 1)
-        self.assertEqual(use.mechanics, ())
-        self.assertTrue(any("AGGRESSION" in gap for gap in gaps))
+        # Aggression translates into a filtered tutor (never plain draw) and still
+        # discloses its unmodeled upgrade_moved rider.
+        self.assertTrue(use.mechanics)
+        self.assertEqual(use.mechanics[0]["effect"]["kind"], "tutor")
+        self.assertEqual(use.mechanics[0]["effect"]["filter"], {"card_type": "Attack"})
+        self.assertFalse(any(m.get("effect", {}).get("kind") == "draw" for m in use.mechanics))
+        self.assertTrue(any("AGGRESSION" in gap and "upgrade_moved" in gap for gap in gaps))
+        # Unrecognized move_card shapes/destinations remain unsupported.
+        self.assertIsNotNone(unsupported_reason({
+            "when": "turn_start",
+            "effect": {"kind": "move_card", "from": "exhaust", "to": "hand", "count": 1},
+        }))
 
     def test_counts_of_played_cards_and_lightning_follow_the_game(self):
         base = self.starter("IRONCLAD")
@@ -2840,14 +2860,23 @@ class Wave2GenericPrimitivesTests(unittest.TestCase):
         vajra = self.relic("VAJRA")[0]
         no_doom = self.without(blight, "apply_power")
 
-        with_doom = self.fight([blight] + defends)["frontload"]
+        with_doom_caps = self.fight([blight] + defends)
         plain_hit = self.fight([no_doom] + defends)["frontload"]
-        self.assertAlmostEqual(with_doom, 2.0 * plain_hit, places=6)
+        self.assertGreater(with_doom_caps["scaling"], 0.0)
+        self.assertAlmostEqual(
+            with_doom_caps["frontload"] + with_doom_caps["scaling"],
+            2.0 * plain_hit,
+            places=6,
+        )
 
-        boosted_doom = self.fight([blight] + defends, [vajra])["frontload"]
+        boosted_caps = self.fight([blight] + defends, [vajra])
         boosted_hit = self.fight([no_doom] + defends, [vajra])["frontload"]
-        self.assertGreater(boosted_doom, with_doom)
-        self.assertAlmostEqual(boosted_doom, 2.0 * boosted_hit, places=6)
+        self.assertGreater(boosted_caps["scaling"], with_doom_caps["scaling"])
+        self.assertAlmostEqual(
+            boosted_caps["frontload"] + boosted_caps["scaling"],
+            2.0 * boosted_hit,
+            places=6,
+        )
 
     def test_target_intends_attack_gates_go_for_the_eyes_weak(self):
         gfte, gaps = self.profile("GO_FOR_THE_EYES", 0)
@@ -3011,7 +3040,7 @@ class Wave1ASettlementConservationTests(unittest.TestCase):
         eng_abr, caps_abr, _ = self.run_engine([abr, surv], turns=6.0)
         self.assertLessEqual(eng_abr.last_plays[id(abr)] * 6.0, 1.0 + 1e-9)
         self.assertAlmostEqual(eng_abr.last_plays[id(abr)], 1.0 / 6.0, places=6)
-        self.assertAlmostEqual(caps_abr["defense"], 8.0 + (1.0 / 6.0) * 2.5, places=6)
+        self.assertAlmostEqual(caps_abr["defense"], 9.0, places=6)
 
         # Sly free plays release ordinary energy for other paid cards.
         abr_no_sly = replace(abr, sly=False)
@@ -3318,3 +3347,84 @@ class Wave1BCandidateModifierAndSharedGapTests(unittest.TestCase):
         self.assertIn("card_instance_modifier_unmodeled:LEAP", result.data_gaps)
         self.assertIn("card_instance_modifier_unmodeled:LEAP", self._row(result, "local_gap").data_gaps)
         self.assertEqual(self._row(result, "clean").data_gaps, ())
+
+
+class Wave1BEngineHardeningTests(unittest.TestCase):
+    """0.7.0 Wave 1B engine integrity: scaling, energy smoothing, curses, primitives."""
+
+    @classmethod
+    def setUpClass(cls):
+        DeckFitnessPolicyTests.setUpClass()
+        cls.repository = DeckFitnessPolicyTests.repository
+        cls.policy = DeckFitnessPolicy(cls.repository)
+
+    def _fight(self, card_ids, relic_ids=(), *, turns=8.0, slots=3.0, incoming_attack=12.0):
+        from advisor.deck_fitness import PARAMETERS_KEY
+        from advisor.deck_mechanics import ORB_TYPES, Situation, card_profile, deck_capabilities, relic_profile
+
+        cards = [card_profile(self.repository, cid, 0)[0] for cid in card_ids]
+        relics = [relic_profile(self.repository, rid)[0] for rid in relic_ids]
+        params = self.repository.mechanic_constant(PARAMETERS_KEY)
+        orbs = {orb: self.repository.find_assembly_fact("orbs", orb) for orb in ORB_TYPES.values()}
+        sit = Situation(turns, 0.0, incoming_attack, {"MONSTER": 1.0}, 1.0, 0, orb_slots=slots, orbs=orbs)
+        caps, gaps = deck_capabilities(cards, relics, sit, params)
+        return caps, gaps
+
+    def test_multi_archetype_scaling_attribution_is_positive(self):
+        # Strength, Poison, Orb Focus, and Doom all credit positive scaling.
+        ic_caps, _ = self._fight(["STRIKE_IRONCLAD"] * 4 + ["DEFEND_IRONCLAD"] * 4 + ["DEMON_FORM"])
+        self.assertGreater(ic_caps["scaling"], 0.0)
+
+        si_caps, _ = self._fight(["STRIKE_SILENT"] * 4 + ["DEFEND_SILENT"] * 4 + ["NOXIOUS_FUMES"])
+        self.assertGreater(si_caps["scaling"], 0.0)
+
+        df_base, _ = self._fight(["STRIKE_DEFECT"] * 4 + ["DEFEND_DEFECT"] * 4, ["CRACKED_CORE"])
+        df_def, _ = self._fight(["STRIKE_DEFECT"] * 4 + ["DEFEND_DEFECT"] * 4 + ["DEFRAGMENT"], ["CRACKED_CORE"])
+        self.assertGreater(df_def["scaling"], df_base["scaling"])
+
+        nb_caps, _ = self._fight(["STRIKE_NECROBINDER"] * 4 + ["DEFEND_NECROBINDER"] * 4 + ["SCOURGE"])
+        self.assertGreater(nb_caps["scaling"], 0.0)
+
+    def test_double_energy_provides_positive_net_energy(self):
+        base_cards = ["STRIKE_DEFECT"] * 4 + ["DEFEND_DEFECT"] * 4 + ["BALL_LIGHTNING", "COOLHEADED"]
+        base_caps, _ = self._fight(base_cards)
+        with_de_caps, gaps = self._fight(base_cards + ["DOUBLE_ENERGY"])
+        self.assertEqual(gaps, ())
+        self.assertGreater(with_de_caps["energy"], base_caps["energy"])
+
+    def test_held_curses_doubt_and_shame_penalize_beyond_blank_curse(self):
+        base = ["STRIKE_IRONCLAD"] * 5 + ["DEFEND_IRONCLAD"] * 4
+        clumsy_caps, _ = self._fight(base + ["CLUMSY"])
+        doubt_caps, _ = self._fight(base + ["DOUBT"])
+        shame_caps, _ = self._fight(base + ["SHAME"])
+        # DOUBT applies held Weak (reduces attack output); SHAME applies held Frail (reduces block).
+        self.assertLess(doubt_caps["frontload"], clumsy_caps["frontload"])
+        self.assertLess(shame_caps["defense"], clumsy_caps["defense"])
+
+    def test_enchantment_amount_zero_is_preserved(self):
+        from advisor.deck_mechanics import card_profile, enchant
+
+        strike, _ = card_profile(self.repository, "STRIKE_IRONCLAD", 0)
+        sharp_fact = self.repository.find_assembly_fact("enchantments", "SHARP")
+        zero_ench, gaps0 = enchant(strike, sharp_fact, 0.0)
+        one_ench, gaps1 = enchant(strike, sharp_fact, 1.0)
+        self.assertEqual(gaps0, ())
+        self.assertEqual(gaps1, ())
+        self.assertEqual(zero_ench.effects[0]["amount"], strike.effects[0]["amount"])
+        self.assertGreater(one_ench.effects[0]["amount"], zero_ench.effects[0]["amount"])
+
+    def test_generic_primitives_orbit_infernal_blade_master_planner(self):
+        from advisor.deck_mechanics import card_profile
+
+        orbit, orbit_gaps = card_profile(self.repository, "ORBIT", 0)
+        self.assertIsNotNone(orbit)
+        self.assertEqual(orbit_gaps, ())
+
+        blade, blade_gaps = card_profile(self.repository, "INFERNAL_BLADE", 0)
+        self.assertIsNotNone(blade)
+        self.assertEqual(blade_gaps, ())
+        self.assertTrue(blade.generates)
+
+        planner, planner_gaps = card_profile(self.repository, "MASTER_PLANNER", 0)
+        self.assertIsNotNone(planner)
+        self.assertFalse(any("add_keyword" in g for g in planner_gaps), planner_gaps)

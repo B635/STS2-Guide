@@ -198,7 +198,11 @@ class MerchantPolicyTests(unittest.TestCase):
                 ))
                 event_factor = next(f for f in event.candidates[0].factors if f["code"] == "deck_remove_opportunity")
                 self.assertIn("打击", event_factor["message"])
-                self.assertEqual(event_factor["delta"], shop_factor["delta"])
+                self.assertAlmostEqual(
+                    event_factor["delta"],
+                    max(-25.0, min(25.0, shop_factor["delta"] * 6.0)),
+                    delta=0.001,
+                )
                 if extra == "BARRICADE":
                     self.assertTrue(any("keep_block" in g for g in shop.data_gaps))
 
@@ -322,7 +326,30 @@ class MerchantPolicyTests(unittest.TestCase):
         self.assertIn("deck_edit:targets_unknown", missing.data_gaps)
 
     def test_a_relic_with_unreviewed_out_of_combat_hooks_is_only_a_lower_bound(self):
-        result = self.recommend([_candidate("relic", "relic", entity_id="WAR_PAINT", price=150), _candidate("leave", "leave")])
+        from unittest.mock import patch
+
+        # WAR_PAINT was reviewed in TASK-029 and must not emit a false unreviewed gap.
+        reviewed = self.recommend([_candidate("relic", "relic", entity_id="WAR_PAINT", price=150), _candidate("leave", "leave")])
+        self.assertNotIn("relic_choice:out_of_combat_unreviewed:WAR_PAINT", reviewed.data_gaps)
+        self.assertIsNotNone(self.row(reviewed, "relic").score)
+
+        # An older TASK-025 relic fact with out-of-combat hooks lacking obtain/between_fights
+        # still discloses relic_choice:out_of_combat_unreviewed as a lower bound.
+        orig_find = self.repository.find_assembly_fact
+
+        def fake_find(kind, entity_id):
+            fact = orig_find(kind, entity_id)
+            if kind == "relics" and entity_id == "WAR_PAINT" and fact is not None:
+                patched = copy.deepcopy(fact)
+                patched["reviewed_by"] = "TASK-025"
+                patched.pop("obtain", None)
+                patched.pop("between_fights", None)
+                patched.setdefault("triage", {})["hook_groups"] = {"run": ["AfterObtained"]}
+                return patched
+            return fact
+
+        with patch.object(self.repository, "find_assembly_fact", side_effect=fake_find):
+            result = self.recommend([_candidate("relic", "relic", entity_id="WAR_PAINT", price=150), _candidate("leave", "leave")])
         self.assertIn("relic_choice:out_of_combat_unreviewed:WAR_PAINT", result.data_gaps)
         self.assertIsNotNone(self.row(result, "relic").score)
 

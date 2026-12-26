@@ -173,9 +173,11 @@ class DeckUpgradeValuer(_DeckEditValuer):
                 "upgrade", None, None, ("deck_edit:upgrade_delta_unknown", *profile_gaps),
             )
         if entry.enchantment:
+            raw_amount = entry.enchantment_amount
+            amount = 1.0 if raw_amount is None else float(raw_amount)
             upgraded, enchant_gaps = enchant(
                 upgraded, repository.find_assembly_fact("enchantments", entry.enchantment.upper()),
-                float(entry.enchantment_amount or 1.0),
+                amount,
             )
             profile_gaps = (*profile_gaps, *enchant_gaps)
 
@@ -388,6 +390,7 @@ def score_deck_effect(
     repository: RelationalRepository,
     *,
     upgrades: DeckUpgradeValuer,
+    fitness_scale: float = 1.0,
 ) -> None:
     if effect.certainty != "exact":
         draft.gap(f"deck_edit:{effect.kind}:uncertain")
@@ -404,7 +407,11 @@ def score_deck_effect(
             if effect.target_mode == "choose"
             else _specific_upgrade(effect, draft.candidate.payload.get("upgrades", 0), upgrades)
         )
-        apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
+        apply_opportunity(
+            draft, opportunity, upgrades.policy,
+            choose=effect.target_mode == "choose",
+            fitness_scale=fitness_scale,
+        )
     elif effect.kind == "remove_card":
         if effect.target_mode == "choose":
             targets, gaps = verified_targets(world, "remove", draft.candidate.payload.get("deck_edit_targets"))
@@ -420,7 +427,11 @@ def score_deck_effect(
                     return
                 level = levels.pop()
             opportunity = upgrades.removals.value(effect.entity_id, level)
-        apply_opportunity(draft, opportunity, upgrades.policy, choose=effect.target_mode == "choose")
+        apply_opportunity(
+            draft, opportunity, upgrades.policy,
+            choose=effect.target_mode == "choose",
+            fitness_scale=fitness_scale,
+        )
     elif effect.kind == "add_card":
         if not effect.entity_id:
             draft.gap("deck_edit:add_card_target_missing")
@@ -472,6 +483,7 @@ def apply_opportunity(
     policy: DeckFitnessPolicy,
     *,
     choose: bool,
+    fitness_scale: float = 1.0,
 ) -> None:
     if opportunity.value is None:
         for gap in opportunity.data_gaps:
@@ -479,6 +491,9 @@ def apply_opportunity(
         return
     for gap in opportunity.data_gaps:
         draft.gap(gap, blocking=False)
+    value = opportunity.value
+    if opportunity.contextual and fitness_scale != 1.0:
+        value = max(-25.0, min(25.0, value * fitness_scale))
     name = policy._card_name(opportunity.target_id) if opportunity.target_id else ""
     if opportunity.operation == "upgrade":
         unvalued = _unvalued_upgrades(opportunity.data_gaps)
@@ -490,7 +505,7 @@ def apply_opportunity(
             message = f"按已计入的效果估值，{name} 的升级收益最高。"
         else:
             message = f"计入 {name} 的升级收益。"
-        args = ("deck_upgrade_opportunity", opportunity.value, message, "long_term_growth")
+        args = ("deck_upgrade_opportunity", value, message, "long_term_growth")
         if opportunity.contextual:
             draft.factors.append(factor(*args))
         else:
@@ -504,7 +519,7 @@ def apply_opportunity(
             )
     else:
         draft.factors.append(factor(
-            "deck_remove_opportunity", opportunity.value,
+            "deck_remove_opportunity", value,
             f"当前最佳移除目标为 {name}。" if choose else f"计入移除 {name} 的收益。",
             "deck_burden",
         ))

@@ -327,6 +327,7 @@ class CampfirePolicy:
             replacement_supported=(
                 draft.candidate.payload.get("replacement_supported") is True
             ),
+            deck_fitness_scale=1.0,
         )
         upgrade_factors = [
             item for item in draft.factors if item["code"] == "deck_upgrade_opportunity"

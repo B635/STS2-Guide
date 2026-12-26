@@ -213,9 +213,11 @@ class MerchantPolicy:
 
     def _confidence(self, recommendation: Recommendation, partly: Sequence[str], shared: Sequence[str]) -> str:
         """Shared mechanics can affect every comparison. Encounter-pool
-        approximations alone do not invalidate an otherwise clear lead."""
+        approximations and informational run-counter unknowns alone do not
+        invalidate an otherwise clear lead."""
 
-        if any(not g.startswith("encounter_pool_partial:") for g in shared):
+        non_locking = ("encounter_pool_partial:", "relic_runtime_counter_unknown:")
+        if any(not g.startswith(non_locking) for g in shared):
             return "low"
         if any(g.startswith("capture_warning:") for g in recommendation.data_gaps):
             return "low"

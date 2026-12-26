@@ -9,7 +9,7 @@ SUPPORTED_EFFECTS = frozenset({
     "exhaust_self", "exhaust_other", "discard", "gain_stars",
     "channel_orb", "evoke_orb", "orb_slots", "orb_passive", "summon", "kill_osty",
     "doom_kill", "enemy_strength_down", "forge", "generate", "upgrade_cards",
-    "arrow_slots", "dislodge_arrow", "top_deck", "tutor",
+    "arrow_slots", "dislodge_arrow", "top_deck", "tutor", "add_keyword",
 })
 SELF_POWERS = {
     "Strength": "strength", "Dexterity": "dexterity", "Vigor": "vigor", "Focus": "focus",
@@ -111,6 +111,7 @@ SUPPORTED_WHEN = frozenset({
     "card_drawn", "damage_dealt", "orb_evoked",
     "arrow_shot", "arrow_impaled", "arrow_dislodged",
     "card_generated", "power_applied", "stars_gained", "stars_spent",
+    "energy_spent",
 })
 SUPPORTED_CONDITIONS = frozenset({
     "no_block", "per_card_in_hand", "hand_empty", "block_at_least",
@@ -166,10 +167,14 @@ LIMITS = frozenset({None, "once_per_turn", "once_per_combat", "once_per_melody_r
 # Generated cards: a named card sent to a pile. Pools, chosen copies and
 # dynamic counts stay gaps until their distribution is modeled.
 ADD_CARD_KEYS = frozenset({
-    "kind", "card", "count", "count_upgrade", "upgrade", "destination", "free", "position",
+    "kind", "card", "pool", "filter", "choice", "choose_from", "distinct",
+    "count", "count_upgrade", "upgrade", "destination", "free", "position",
     "copy_of_self", "upgraded_if_self_upgraded", "upgraded_if_this_upgraded",
-    "upgraded_generated",
+    "upgraded_generated", "add_keyword",
 })
+ADD_KEYWORD_SUPPORTED = frozenset({"Retain", "Sly", "Ethereal"})
+ADD_KEYWORD_FILTER_KEYS = frozenset({"card_type", "not_keyword", "not_already_sly_this_turn"})
+TUTOR_FILTER_KEYS = frozenset({"card_type", "tag", "cost", "x_cost", "card"})
 ADD_CARD_DESTINATIONS = frozenset({"hand", "draw", "discard"})
 # Choosing cards from a pile into the hand: at least worth drawing as many.
 MOVE_TO_HAND_KEYS = frozenset({
@@ -200,7 +205,11 @@ def effect_unsupported(effect: object) -> Optional[str]:
         return f"effect:{kind}"
     # ``*_text`` keys keep the reviewer's wording next to the structured
     # base case; a value given only as text stays non-numeric and is rejected.
-    allowed = EFFECT_KEYS | ({"filter"} if kind in CARD_SET_EFFECTS else frozenset())
+    allowed = (
+        EFFECT_KEYS
+        | ({"filter"} if kind in (CARD_SET_EFFECTS | {"tutor", "add_keyword"}) else frozenset())
+        | ({"keyword", "duration", "card"} if kind == "add_keyword" else frozenset())
+    )
     extra = {key for key in set(effect) - allowed if not key.endswith("_text")}
     if extra:
         return f"effect_key:{sorted(extra)[0]}"
@@ -210,14 +219,22 @@ def effect_unsupported(effect: object) -> Optional[str]:
         reason = _card_set_unsupported(effect)
         if reason:
             return reason
+    if kind == "tutor":
+        reason = _tutor_unsupported(effect)
+        if reason:
+            return reason
+    if kind == "add_keyword":
+        reason = _add_keyword_unsupported(effect)
+        if reason:
+            return reason
     for key in NUMERIC_EFFECT_KEYS:
         value = effect.get(key)
         if key == "hits" and value == "X" and effect.get("per_x"):
             continue  # one hit per energy spent (Whirlwind, Skewer)
         if key == "times" and value == "X" and effect.get("per_x"):
             continue  # repeated X times (Brace)
-        if key == "count" and value == "all" and kind in {"upgrade_cards", "dislodge_arrow"}:
-            continue  # every upgradable card in scope / every owner arrow on target
+        if key == "count" and value == "all" and kind in {"upgrade_cards", "dislodge_arrow", "tutor"}:
+            continue  # every upgradable card in scope / every owner arrow on target / every matching tutor card
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             return f"effect_value:{key}"
     if "owner_only" in effect and kind != "dislodge_arrow":
@@ -303,7 +320,7 @@ def effect_unsupported(effect: object) -> Optional[str]:
             return f"orb_target:{effect.get('target')}"
         if kind == "orb_passive" and effect.get("scope") != "all_of_type":
             return f"orb_scope:{effect.get('scope')}"
-    if effect.get("source") not in {None, "osty", "arrow"}:
+    if effect.get("source") not in ({None, "hand"} if kind == "add_keyword" else {None, "osty", "arrow"}):
         return f"effect_source:{effect.get('source')}"
     if kind == "summon" and effect.get("target") not in {None, "self"}:
         return f"summon_target:{effect.get('target')}"
@@ -368,10 +385,103 @@ def _card_set_unsupported(effect: Mapping) -> Optional[str]:
     return None
 
 
+def _tutor_unsupported(effect: Mapping) -> Optional[str]:
+    scope = effect.get("scope")
+    if scope not in {"draw", "discard", "any_non_hand"}:
+        return f"tutor:scope:{scope}"
+    choice = effect.get("choice")
+    if choice not in {None, "choose", "random", "all"}:
+        return f"tutor:choice:{choice}"
+    count = effect.get("count")
+    if choice == "all":
+        if count not in {None, "all"}:
+            return "tutor:count"
+    elif isinstance(count, bool) or not isinstance(count, (int, float)) or count <= 0:
+        return "tutor:count"
+    flt = effect.get("filter")
+    if not isinstance(flt, Mapping) or not flt or set(flt) - TUTOR_FILTER_KEYS:
+        return "tutor:filter"
+    if "card_type" in flt:
+        ct = flt["card_type"]
+        if not (isinstance(ct, str) or (isinstance(ct, list) and ct and all(isinstance(x, str) for x in ct))):
+            return "tutor:filter:card_type"
+    if "tag" in flt and not isinstance(flt["tag"], str):
+        return "tutor:filter:tag"
+    if "card" in flt and not isinstance(flt["card"], str):
+        return "tutor:filter:card"
+    if "cost" in flt and (isinstance(flt["cost"], bool) or not isinstance(flt["cost"], (int, float))):
+        return "tutor:filter:cost"
+    if "x_cost" in flt and not isinstance(flt["x_cost"], bool):
+        return "tutor:filter:x_cost"
+    return None
+
+
+def _add_keyword_unsupported(effect: Mapping) -> Optional[str]:
+    if effect.get("keyword") not in ADD_KEYWORD_SUPPORTED:
+        return f"add_keyword:{effect.get('keyword')}"
+    if effect.get("duration") not in {None, "this_turn", "combat"}:
+        return f"add_keyword:duration:{effect.get('duration')}"
+    if effect.get("card") not in {None, "the played card"}:
+        return f"add_keyword:card:{effect.get('card')}"
+    if effect.get("choice") not in {None, "choose", "random"}:
+        return f"add_keyword:choice:{effect.get('choice')}"
+    if effect.get("card") is None:
+        if effect.get("source") != "hand":
+            return f"add_keyword:source:{effect.get('source')}"
+        count = effect.get("count")
+        if isinstance(count, bool) or not isinstance(count, (int, float)) or count <= 0:
+            return "add_keyword:count"
+    flt = effect.get("filter")
+    if flt is not None:
+        if not isinstance(flt, Mapping) or set(flt) - ADD_KEYWORD_FILTER_KEYS:
+            return "add_keyword:filter"
+        if "card_type" in flt and not isinstance(flt["card_type"], str):
+            return "add_keyword:filter:card_type"
+    return None
+
+
 def _unknowable(fact: Optional[Mapping], entity_key: str) -> tuple[str, ...]:
-    """Gaps for the ``unknowable`` notes a reviewed fact carries."""
+    """Gaps for the ``unknowable`` notes a reviewed fact carries.
+
+    Notes whose sole uncertainty is already modeled by a supported structured
+    condition on the entity's own effects (e.g. ``target_intends_attack`` backed
+    by encounter attack-intent facts) are not emitted as false gaps.
+    """
 
     if not fact or not fact.get("unknowable"):
+        return ()
+    effects = fact.get("effects") or ()
+    mechanics = fact.get("mechanics") or ()
+    models_attack_intent = any(
+        isinstance(e, Mapping)
+        and isinstance(e.get("condition"), Mapping)
+        and "target_intends_attack" in e["condition"]
+        for e in effects
+    )
+    models_doom_kill = any(
+        isinstance(m, Mapping)
+        and isinstance(m.get("effect"), Mapping)
+        and m["effect"].get("kind") == "doom_kill"
+        and isinstance(m.get("condition"), Mapping)
+        and "owner_hp_at_most_stacks" in m["condition"]
+        for m in mechanics
+    )
+    remaining = []
+    for item in fact["unknowable"]:
+        if (
+            models_attack_intent
+            and isinstance(item, Mapping)
+            and "IntendsToAttack" in str(item.get("reason") or "")
+        ):
+            continue
+        if (
+            models_doom_kill
+            and isinstance(item, Mapping)
+            and "enemy dies" in str(item.get("what") or "").lower()
+        ):
+            continue
+        remaining.append(item)
+    if not remaining:
         return ()
     return (f"fact_unknowable:{entity_key}",)
 
@@ -536,7 +646,7 @@ def unsupported_reason(mechanic: Mapping) -> Optional[str]:
         reason = None
     else:
         reason = _filter_unsupported(
-            mechanic.get("filter"), when in {"card_played", "card_drawn"},
+            mechanic.get("filter"), when in {"card_played", "card_drawn", "energy_spent"},
             when in {"damage_dealt", "damage_received"},
             first_of_tag_allowed=(when == "card_played"),
         )

@@ -161,11 +161,12 @@ class NeowPolicyTests(unittest.TestCase):
         self.assertEqual(with_warning.confidence, "low")
         self.assertIn("capture_warning:relic_state_missing", with_warning.data_gaps)
 
+        # Owned counter-relic disclosure keeps its data_gap without degrading unrelated offers to low.
         owned_pen_nib = self.policy.recommend(self.request(
             [option(0, "GOLDEN_PEARL"), option(1, "NUTRITIOUS_OYSTER")],
             relics=["BURNING_BLOOD", "PEN_NIB"],
         ))
-        self.assertEqual(owned_pen_nib.confidence, "low")
+        self.assertEqual(owned_pen_nib.confidence, "medium")
         self.assertTrue(any("PEN_NIB" in g for g in owned_pen_nib.data_gaps))
 
         close_pen_nib = self.policy.recommend(self.request([

@@ -424,6 +424,7 @@ def _score_relic_effect(
     bundle_hp_delta: int,
     bundle_max_hp_delta: int,
     relic_valuation: tuple[float | None, Mapping[str, Any], tuple[str, ...]] | None,
+    fitness_scale: float = _RELIC_FITNESS_TO_EVENT_SCALE,
 ) -> None:
     if not effect.entity_id:
         draft.gap(f"effect:{effect.kind}:entity_missing")
@@ -517,7 +518,7 @@ def _score_relic_effect(
 
         scaled = max(
             -25.0,
-            min(25.0, (deck_delta + res_delta) * _RELIC_FITNESS_TO_EVENT_SCALE),
+            min(25.0, (deck_delta + res_delta) * fitness_scale),
         )
         name = str(entity.get("name") or relic_id)
         notes = "，".join(value.notes) if getattr(value, "notes", None) else ""
@@ -555,6 +556,7 @@ def score_effect_bundle(
     replacement_supported: bool = False,
     recovery_value: RecoveryValue | None = None,
     relic_valuation: tuple[float | None, Mapping[str, Any], tuple[str, ...]] | None = None,
+    deck_fitness_scale: float | None = None,
 ) -> None:
     """Score an allowlisted effect bundle without interpreting any text."""
     score_resource_effects(
@@ -566,6 +568,13 @@ def score_effect_bundle(
     )
     from advisor.deck_edit_value import score_deck_effect
 
+    # EventPolicy uses Event-scale resource deltas (hp/gold/relics ~6x DeckFitness);
+    # CampfirePolicy supplies a 1x DeckFitness-scale recovery_value.
+    fitness_scale = (
+        float(deck_fitness_scale)
+        if deck_fitness_scale is not None
+        else (1.0 if recovery_value is not None else _RELIC_FITNESS_TO_EVENT_SCALE)
+    )
     bundle_hp_delta, bundle_max_hp_delta = _bundle_health_totals(bundle)
     for effect in bundle.effects:
         if effect.certainty != "exact":
@@ -576,7 +585,11 @@ def score_effect_bundle(
             "upgrade_card",
             "transform_card",
         }:
-            score_deck_effect(draft, effect, world, repository, upgrades=upgrades)
+            score_deck_effect(
+                draft, effect, world, repository,
+                upgrades=upgrades,
+                fitness_scale=fitness_scale,
+            )
         elif effect.kind in {"add_relic", "remove_relic"}:
             _score_relic_effect(
                 draft,
@@ -587,6 +600,7 @@ def score_effect_bundle(
                 bundle_hp_delta=bundle_hp_delta,
                 bundle_max_hp_delta=bundle_max_hp_delta,
                 relic_valuation=relic_valuation,
+                fitness_scale=fitness_scale,
             )
         elif effect.kind in {"add_potion", "remove_potion"}:
             if not effect.entity_id:

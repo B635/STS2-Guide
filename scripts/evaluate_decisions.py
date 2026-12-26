@@ -265,7 +265,7 @@ def cross_decision(engine, items, split):
         grades.update(reviewed.summary()["evidence_counts"])
     review = review_file(engine, COACH / "runs/test" / f"{HOLDOUT}.run")
     tier = review.summary()["tier1"]
-    expected = ["F15-card", "F09-card", "F02-card"]
+    expected = ["F15-card", "F12-card", "F09-card", "F02-card"]
     passed = tier == expected and all(review.decision(k).record["evidence_grade"] == "A" for k in tier)
     return [
         "## 跨决策核对", "",
